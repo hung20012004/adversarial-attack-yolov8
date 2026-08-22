@@ -347,6 +347,15 @@ class DCT4OD_mAP:
         self.conf_thres = conf_thres
         self.iou_thres = iou_thres
         self.names = names if names is not None else {}
+
+        # Số lớp - dùng để nhận biết bố cục tensor đầu ra của mô hình
+        self.nc = None
+        try:
+            self.nc = int(model.model[-1].nc)
+        except Exception:
+            self.nc = None
+        if not self.nc:
+            self.nc = len(self.names) if self.names else None
         self.img_size = img_size
         self.device = next(model.parameters()).device
         self.dtype = torch.float32
@@ -411,6 +420,58 @@ class DCT4OD_mAP:
             raise ValueError(f"Cannot extract tensor from dict with keys: {model_output.keys()}")
         else:
             return model_output
+
+    def _detection_scores(self, preds):
+        """
+        Tính điểm tin cậy c_i của từng vị trí dự đoán (anchor)
+
+        Mục đích:
+        - Cung cấp đại lượng c_i dùng trong hàm mất mát của công thức (13)
+        - Hỗ trợ cả hai bố cục tensor đầu ra của họ YOLO
+
+        Tham số:
+            preds: Tensor dự đoán 3 chiều lấy từ đầu ra mô hình
+
+        Trả về:
+            scores: Tensor dạng [B, N] - điểm tin cậy của N vị trí dự đoán
+
+        Bố cục được hỗ trợ:
+        - YOLOv8 / YOLO26: [B, 4+nc, N]
+          4 kênh đầu là hộp (x, y, w, h), nc kênh sau là điểm lớp (đã qua hàm sigmoid).
+          Không có kênh độ vật thể riêng, nên lấy c_i = điểm lớp lớn nhất tại vị trí đó.
+        - YOLOv5: [B, N, 5+nc]
+          Có kênh độ vật thể tại chỉ số 4, nên c_i = độ_vật_thể * điểm lớp lớn nhất.
+
+        Cách hoạt động:
+        1. Dựa vào số lớp nc để xác định chiều nào là chiều đặc trưng
+        2. Chuyển vị về dạng chuẩn [B, C, N]
+        3. Tính điểm tin cậy theo bố cục tương ứng
+        """
+        if preds.dim() != 3:
+            raise ValueError(f"Cần tensor 3 chiều, nhận được {tuple(preds.shape)}")
+
+        _, d1, d2 = preds.shape
+        nc = self.nc
+
+        # Xác định chiều đặc trưng (có kích thước 4+nc hoặc 5+nc)
+        if nc and d1 in (nc + 4, nc + 5):
+            p = preds                     # Đã ở dạng [B, C, N]
+        elif nc and d2 in (nc + 4, nc + 5):
+            p = preds.transpose(1, 2)     # [B, N, C] -> [B, C, N]
+        else:
+            # Không xác định được nc: chiều đặc trưng luôn nhỏ hơn nhiều so với số anchor
+            p = preds if d1 <= d2 else preds.transpose(1, 2)
+
+        C = p.shape[1]
+        if C < 5:
+            raise ValueError(f"Chiều đặc trưng quá nhỏ: {C}")
+
+        if nc and C == nc + 5:
+            # YOLOv5: có kênh độ vật thể riêng
+            return p[:, 4, :] * p[:, 5:, :].amax(dim=1)
+
+        # YOLOv8 / YOLO26: lấy điểm lớp lớn nhất tại mỗi vị trí
+        return p[:, 4:, :].amax(dim=1)
 
     def _create_dct_matrix(self, n):
         """
@@ -740,7 +801,7 @@ class DCT4OD_mAP:
             grad_dct = Biến_đổi_cosin(∇_x Mất_mát)
             grad_dct_lọc = grad_dct ⊙ mặt_nạ
             nhiễu = Biến_đổi_cosin_ngược(grad_dct_lọc)
-            x_đối_nghịch = x_đối_nghịch - bước_nhảy * nhiễu / ||nhiễu||
+            x_đối_nghịch = x_đối_nghịch - bước_nhảy * dấu(nhiễu)
             x_đối_nghịch = cắt(x_đối_nghịch, x_gốc - ε, x_gốc + ε)
             x_đối_nghịch = cắt(x_đối_nghịch, 0, 1)
         """
@@ -802,18 +863,22 @@ class DCT4OD_mAP:
                 break
             
             # ==================== Tính mất mát ====================
-            # Mục tiêu: Giảm thiểu độ tin cậy/độ vật thể để giảm phát hiện
-            # Dự đoán YOLOv8 có nhiều định dạng khác nhau
-            if preds.dim() >= 3:
-                if preds.shape[1] > preds.shape[2]:
-                    # Dạng [B, đặc_trưng, H, W] → chuyển vị
-                    preds = preds.transpose(1, 2).transpose(2, 3)
-                    loss = preds[..., 4].sum()  # Điểm độ vật thể
-                else:
-                    # Dạng [B, N, đặc_trưng]
-                    loss = preds[..., 4].sum() if preds.shape[-1] > 4 else preds.max()
+            # Công thức (13): L(x_adv) = tổng điểm tin cậy của các vật thể được phát hiện
+            #     L = sum_{i=1..N} c_i( f_theta(x_adv) )
+            # Tối thiểu hóa L khiến mô hình mất khả năng phát hiện vật thể
+            try:
+                scores = self._detection_scores(preds)  # [B, N]
+            except Exception as e:
+                print(f"\nLỗi tính điểm phát hiện tại vòng {i}: {e}")
+                break
+
+            # Chỉ tính các vị trí được coi là "đã phát hiện" (vượt ngưỡng tin cậy)
+            det_mask = scores > self.conf_thres
+            if det_mask.any():
+                loss = scores[det_mask].sum()
             else:
-                loss = preds.sum()
+                # Không còn vị trí nào vượt ngưỡng: tiếp tục ép toàn bộ điểm số xuống
+                loss = scores.sum()
             
             # Kiểm tra gradient
             if not loss.requires_grad:
@@ -845,14 +910,16 @@ class DCT4OD_mAP:
                 # 4. Biến đổi cosin ngược về miền không gian
                 noise = self.full_idct_2d(grad_dct_masked)
                 
-                # 5. Chuẩn hóa nhiễu
-                norm = torch.linalg.norm(noise) + 1e-10
-                
-                # 6. Bước giảm gradient
-                adversarial_image.data -= self.step_size * (noise / norm)
-                
-                # 7. Chiếu về hình cầu epsilon
+                # 5. Bước cập nhật theo công thức (20):
+                #    x_adv <- x_adv - alpha * sign(g_lọc)
+                #    Hàm dấu đưa gradient về vector chỉ hướng, đảm bảo mỗi điểm ảnh
+                #    dịch chuyển đúng ±alpha mỗi vòng lặp (bước đi đều và kiểm soát được)
+                adversarial_image.data -= self.step_size * noise.sign()
+
+                # 6. Chiếu về hình cầu epsilon theo chuẩn L-vô-cùng (công thức 21)
                 pert = (adversarial_image.data - original_image.data).clamp(-self.epsilon, self.epsilon)
+
+                # 7. Cắt về khoảng giá trị điểm ảnh hợp lệ (công thức 24)
                 adversarial_image.data = (original_image.data + pert).clamp(0, 1)
 
             # Xóa gradient

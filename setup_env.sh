@@ -12,7 +12,8 @@
 #   5. Tải sẵn trọng số AlexNet cho LPIPS (để lúc chạy không cần internet)
 #   6. Tải TẤT CẢ model trong thư mục Google Drive -> weights/  (yolov8, yolo26, yolov5, yoloCCA/yolov7)
 #      + clone code yolov5 / yolov7 (ghim commit) vào third_party/ để load được model của 2 repo đó
-#   7. (tuỳ chọn DOWNLOAD_DATA=1) tải + giải nén dataset datatt100k.zip; tạo data/tt100k.yaml đúng đường dẫn máy này
+#   7. (tuỳ chọn DOWNLOAD_DATA=1) tải ảnh sương mù + dataset gốc (lấy nhãn), ghép thành data/fog (prepare_fog.py);
+#      tạo data/tt100k_fog.yaml (thực nghiệm) và data/tt100k.yaml (ảnh gốc)
 #   8. Chạy preflight.py cho TỪNG model (chạy thử thật trên GPU, đo VRAM)
 #
 # Biến tuỳ chọn:
@@ -21,7 +22,8 @@
 #   TORCH_CUDA=cu124         ép chọn bản CUDA của torch
 #   WEIGHTS_FOLDER=<url>     đổi thư mục model trên Google Drive
 #   SKIP_PREFLIGHT=1         bỏ qua bước 8
-#   DOWNLOAD_DATA=1          tải luôn dataset (~15.7 GB, cần ~35 GB trống); KEEP_ZIP=1 để giữ file zip
+#   DOWNLOAD_DATA=1          tải dữ liệu: sương mù 2.4 GB + gốc 15.7 GB (cần ~40 GB trống); KEEP_ZIP=1 giữ file zip
+#   ORIG_LABELS_ONLY=1       từ dataset gốc chỉ giải nén nhãn (đủ cho thực nghiệm sương mù, tiết kiệm ~16 GB)
 # ======================================================================================================================
 set -eo pipefail
 cd "$(dirname "$0")"
@@ -34,7 +36,8 @@ die()  { echo -e "${RED}XX $*${NC}"; exit 1; }
 
 PYTHON="${PYTHON:-python3}"
 WEIGHTS_FOLDER="${WEIGHTS_FOLDER:-https://drive.google.com/drive/folders/1kx-Uk4pi5vJPJFssoh5nIDTigEoADlEe}"
-DATA_ID="${DATA_ID:-1Fmbph1NbTFhbXw3D3wCsXagcW6kxAOpq}"   # datatt100k.zip (~15.7 GB)
+DATA_ID="${DATA_ID:-1Fmbph1NbTFhbXw3D3wCsXagcW6kxAOpq}"   # datatt100k.zip (~15.7 GB) - ảnh GỐC + nhãn
+FOG_ID="${FOG_ID:-1X5pdPAgznM4GvHiBDHtk-wAuz_RUY94t}"     # output_fog_4.zip (~2.4 GB) - 1048 ảnh SƯƠNG MÙ, không nhãn
 # Ghim commit. yolov5: đã đối chiếu (tĩnh) mọi import ultralytics.* với bản ultralytics trong repo này
 YOLOV5_COMMIT="eed9bc192e37f77abc5e995c592c377ce97d5f4f"   # đúng commit đã dùng để train yolov5_best.pt
 YOLOV7_COMMIT="a207844b1ce82d204ab36d87d496728d3d2348e7"
@@ -159,23 +162,47 @@ for w in weights/*.pt; do
 done
 
 # ---------------------------------------------------------------------------------------------------------------------
-step "7. Dữ liệu + data/tt100k.yaml"
+step "7. Dữ liệu: ảnh sương mù (thực nghiệm) + dataset gốc (lấy nhãn)"
 mkdir -p data
 DATA_DIR="data/datatt100k"
-if [[ "$DOWNLOAD_DATA" == "1" && ! -d "$DATA_DIR/images/val" ]]; then
-    # ~15.7 GB nén, cần thêm ~16 GB khi giải nén
-    FREE_GB=$(df -Pk data | awk 'NR==2 {print int($4/1024/1024)}')
-    (( FREE_GB > 35 )) || die "Cần ~35 GB trống để tải + giải nén dataset, hiện chỉ có ${FREE_GB} GB"
-    if [[ ! -f data/datatt100k.zip ]]; then
-        "$PY" -m gdown "$DATA_ID" -O data/datatt100k.zip.part \
-            || die "Tải dataset lỗi. Tải tay: https://drive.google.com/file/d/${DATA_ID}/view rồi đặt vào data/datatt100k.zip"
-        mv data/datatt100k.zip.part data/datatt100k.zip
+FOG_DIR="data/fog"
+gdl() {  # gdl <id> <đích>
+    [[ -f "$2" ]] && return
+    "$PY" -m gdown "$1" -O "$2.part" || die "Tải $2 lỗi. Tải tay: https://drive.google.com/file/d/$1/view rồi đặt vào $2"
+    mv "$2.part" "$2"
+}
+unz() {  # unz <zip> [pattern]
+    if command -v unzip >/dev/null 2>&1; then unzip -q -o "$1" ${2:+"$2"} -d data
+    else "$PY" - "$1" "${2:-}" <<'EOF'
+import sys, zipfile, fnmatch
+z = zipfile.ZipFile(sys.argv[1]); pat = sys.argv[2]
+z.extractall('data', [n for n in z.namelist() if not pat or fnmatch.fnmatch(n, pat)])
+EOF
     fi
-    echo "Giải nén data/datatt100k.zip ..."
-    if command -v unzip >/dev/null 2>&1; then unzip -q -o data/datatt100k.zip -d data
-    else "$PY" -c "import zipfile; zipfile.ZipFile('data/datatt100k.zip').extractall('data')"; fi
-    [[ -d "$DATA_DIR/images/val" ]] || die "Giải nén xong nhưng không thấy $DATA_DIR/images/val"
-    [[ "$KEEP_ZIP" == "1" ]] || rm -f data/datatt100k.zip
+}
+if [[ "$DOWNLOAD_DATA" == "1" ]]; then
+    FREE_GB=$(df -Pk data | awk 'NR==2 {print int($4/1024/1024)}')
+    # Dataset gốc: cần nhãn cho ảnh sương mù. ORIG_LABELS_ONLY=1 -> chỉ giải nén labels (tiết kiệm ~16 GB)
+    if [[ ! -d "$DATA_DIR/labels/val" ]]; then
+        NEED=$([[ "$ORIG_LABELS_ONLY" == "1" ]] && echo 20 || echo 38)
+        (( FREE_GB > NEED )) || die "Cần ~${NEED} GB trống cho dataset gốc, hiện có ${FREE_GB} GB (thử ORIG_LABELS_ONLY=1)"
+        gdl "$DATA_ID" data/datatt100k.zip
+        if [[ "$ORIG_LABELS_ONLY" == "1" ]]; then unz data/datatt100k.zip 'datatt100k/labels/*'
+        else unz data/datatt100k.zip; fi
+        [[ -d "$DATA_DIR/labels/val" ]] || die "Giải nén xong nhưng không thấy $DATA_DIR/labels/val"
+        [[ "$KEEP_ZIP" == "1" ]] || rm -f data/datatt100k.zip
+    fi
+    # Ảnh sương mù
+    if [[ ! -d "$FOG_DIR/images" ]]; then
+        gdl "$FOG_ID" data/output_fog_4.zip
+        unz data/output_fog_4.zip
+        [[ "$KEEP_ZIP" == "1" ]] || rm -f data/output_fog_4.zip
+    fi
+fi
+if [[ -d data/output_fog_4 && -d "$DATA_DIR/labels/val" ]]; then
+    "$PY" prepare_fog.py --fog-dir data/output_fog_4 --labels-root "$DATA_DIR/labels" --out "$FOG_DIR" \
+        --yaml data/tt100k_fog.yaml --mode move || die "Ghép ảnh sương mù với nhãn lỗi"
+    rmdir data/output_fog_4 2>/dev/null || true
 fi
 
 # Tạo lại yaml nếu chưa có hoặc còn trỏ tới cấu trúc dữ liệu cũ (data/tt100k/images)
@@ -206,8 +233,8 @@ fi
 if [[ "$SKIP_PREFLIGHT" != "1" ]]; then
     step "8. Preflight từng model: chạy thử thật trên GPU"
     EXTRA=""
-    if [[ ! -d "$DATA_DIR/images/val" ]]; then
-        warn "Chưa có dataset ($DATA_DIR/images/val) -> chạy thử bằng ảnh ngẫu nhiên, chỉ kiểm tra GPU/VRAM"
+    if [[ ! -f data/tt100k_fog.yaml || ! -d "$FOG_DIR/labels" ]]; then
+        warn "Chưa có dữ liệu sương mù ($FOG_DIR) -> chạy thử bằng ảnh ngẫu nhiên, chỉ kiểm tra GPU/VRAM"
         EXTRA="--skip-data"
     fi
     for w in weights/*.pt; do
@@ -218,6 +245,6 @@ fi
 
 echo -e "\n${GREEN}XONG.${NC} Các bước tiếp theo:"
 [[ "$USE_CURRENT_ENV" == "1" ]] || echo "  source .venv/bin/activate"
-[[ -d "$DATA_DIR/images/val" ]] || echo "  # tải dataset: DOWNLOAD_DATA=1 bash setup_env.sh  (hoặc giải nén tay datatt100k.zip vào data/)"
+[[ -d "$FOG_DIR/labels" ]] || echo "  # tải dữ liệu: DOWNLOAD_DATA=1 bash setup_env.sh   (hoặc làm tay - xem README mục 2)"
 echo "  python preflight.py --weights weights/yolov8_best.pt --workers 2 --num-configs 8   # kiểm tra lại khi đã có dữ liệu"
 echo "  python auto_attack.py                                # hoặc: python auto_attack_multi.py"

@@ -472,7 +472,7 @@ def finish(rep, result, opt, code):
 def get_parser():
     p = argparse.ArgumentParser(description='Kiểm tra máy GPU trước khi chạy tấn công')
     p.add_argument('--weights', default='weights/yolov8_best.pt')
-    p.add_argument('--data', default='data/tt100k.yaml')
+    p.add_argument('--data', default='data/tt100k_fog.yaml')
     p.add_argument('--task', default='val')
     p.add_argument('--img-list', default='')
     p.add_argument('--img-size', type=int, default=2048)

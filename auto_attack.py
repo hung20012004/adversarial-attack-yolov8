@@ -43,7 +43,7 @@ MODELS = [
 ]
 
 BASE_CONFIG = {
-    'data': 'data/tt100k.yaml',
+    'data': 'data/tt100k_fog.yaml',   # ảnh sương mù (prepare_fog.py); ảnh gốc: data/tt100k.yaml
     'img_size': 2048,
     'num_images': 500,          # số ảnh tấn công cho MỖI cấu hình
     'filter_images': True,      # True: chỉ lấy ảnh có mAP gốc > min_map (lọc trước, dùng chung)
@@ -130,7 +130,7 @@ class ExperimentRunner:
             return True
         from filter_images import default_list_name
         name = default_list_name(self.weights, c['img_size'], c['conf_thres'], c['iou_thres'], c['min_map'],
-                                 c['num_images'])
+                                 c['num_images'], c['data'])
         txt = Path('data/filtered') / f'{name}.txt'
         if txt.exists():
             print(f'\n>> Dùng lại danh sách ảnh đã lọc: {txt}')
@@ -304,12 +304,15 @@ def main(default_workers=NUM_WORKERS):
     ap.add_argument('--models', nargs='+', default=None, help='Chỉ chạy các model này (mặc định: MODELS)')
     ap.add_argument('--resume', default='', help='Thư mục experiments/<run> để chạy tiếp')
     ap.add_argument('--num-images', type=int, default=None)
+    ap.add_argument('--data', default=None, help='Đổi dataset, vd data/tt100k.yaml (ảnh gốc)')
     ap.add_argument('--no-filter', action='store_true', help='Không lọc ảnh mAP=0')
     ap.add_argument('--skip-preflight', action='store_true')
     ap.add_argument('--gpu', type=int, default=0)
     args = ap.parse_args()
 
     cfg = dict(BASE_CONFIG)
+    if args.data:
+        cfg['data'] = args.data
     if args.num_images:
         cfg['num_images'] = args.num_images
     if args.no_filter:

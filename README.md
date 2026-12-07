@@ -4,7 +4,7 @@
 
 ```bash
 bash setup_env.sh                      # 1. cài toàn bộ + tải 4 model + kiểm tra GPU
-DOWNLOAD_DATA=1 bash setup_env.sh      # 2. tải + giải nén dataset (~15.7 GB) vào data/datatt100k/ (hoặc làm tay, xem mục 2)
+DOWNLOAD_DATA=1 bash setup_env.sh      # 2. tải ảnh sương mù + nhãn từ dataset gốc -> data/fog/ (hoặc làm tay, xem mục 2)
 source .venv/bin/activate
 python preflight.py --weights weights/yolov8_best.pt --workers 2 --num-configs 8   # 3. kiểm tra lại với dữ liệu thật
 python auto_attack.py                  # 4. chạy tất cả model x tất cả cấu hình
@@ -25,7 +25,7 @@ Script làm lần lượt (chạy lại nhiều lần vẫn an toàn, bước n�
 | 5 | Tải sẵn trọng số AlexNet cho LPIPS (lúc chạy không cần internet) |
 | 6 | Clone code yolov5 + yolov7 (ghim commit) vào `third_party/` — cần để load `yolov5_best.pt`, `yoloCCA.pt` |
 | 6b | Tải **tất cả** model trong [thư mục Drive](https://drive.google.com/drive/folders/1kx-Uk4pi5vJPJFssoh5nIDTigEoADlEe) vào `weights/`, rồi thử load từng model |
-| 7 | (nếu `DOWNLOAD_DATA=1`) tải + giải nén dataset; tạo `data/tt100k.yaml` với đường dẫn tuyệt đối đúng máy này |
+| 7 | (nếu `DOWNLOAD_DATA=1`) tải ảnh sương mù + dataset gốc, ghép ảnh sương mù với nhãn gốc (`prepare_fog.py`) → `data/fog/` + `data/tt100k_fog.yaml`; tạo `data/tt100k.yaml` (ảnh gốc) |
 | 8 | Chạy `preflight.py` cho từng model |
 
 Biến tuỳ chọn:
@@ -35,30 +35,48 @@ USE_CURRENT_ENV=1 bash setup_env.sh   # cài vào env đang dùng (docker / cond
 TORCH_CUDA=cu124  bash setup_env.sh   # ép bản CUDA của torch
 PYTHON=python3.11 bash setup_env.sh   # chọn trình thông dịch
 SKIP_PREFLIGHT=1  bash setup_env.sh   # bỏ bước 8
-DOWNLOAD_DATA=1   bash setup_env.sh   # tải luôn dataset (cần ~35 GB trống); thêm KEEP_ZIP=1 để giữ file zip
+DOWNLOAD_DATA=1   bash setup_env.sh   # tải dữ liệu (cần ~40 GB trống); thêm KEEP_ZIP=1 để giữ file zip
+DOWNLOAD_DATA=1 ORIG_LABELS_ONLY=1 bash setup_env.sh   # từ bộ gốc chỉ giải nén nhãn (đủ cho thực nghiệm sương mù, ~20 GB trống)
 WEIGHTS_FOLDER=<url thư mục Drive> bash setup_env.sh
 ```
 
 Cài tay (nếu không dùng script): cài PyTorch theo https://pytorch.org/get-started/locally/ → `pip install -r requirements.txt`
 → clone `ultralytics/yolov5` và `WongKinYiu/yolov7` vào `third_party/` (commit ghi trong `setup_env.sh`)
-→ tải model vào `weights/` → tạo `data/tt100k.yaml` như bên dưới.
+→ tải model vào `weights/` → chuẩn bị dữ liệu như mục 2.
 
 ## 2. Dữ liệu
 
-- **Dataset**: [datatt100k.zip](https://drive.google.com/file/d/1Fmbph1NbTFhbXw3D3wCsXagcW6kxAOpq/view?usp=sharing)
-  (~15.7 GB nén, 21.801 ảnh, 45 lớp id 0–44)
-- **Model**: [thư mục Google Drive](https://drive.google.com/drive/folders/1kx-Uk4pi5vJPJFssoh5nIDTigEoADlEe)
-  — `setup_env.sh` tự tải cả 4 file vào `weights/`
+Thực nghiệm tấn công chạy trên **ảnh sương mù**. Bộ ảnh sương mù không kèm nhãn, nên nhãn được lấy từ bộ ảnh gốc
+(cùng tên file, cùng kích thước 2048×2048, nên nhãn YOLO dùng lại nguyên vẹn).
 
-Tự động: `DOWNLOAD_DATA=1 bash setup_env.sh`. Làm tay: tải zip rồi `unzip datatt100k.zip -d data/`. Kết quả phải là:
+| Nguồn | Nội dung | Dùng để |
+|---|---|---|
+| [output_fog_4.zip](https://drive.google.com/file/d/1X5pdPAgznM4GvHiBDHtk-wAuz_RUY94t/view?usp=sharing) (~2.4 GB) | **1.048 ảnh sương mù** PNG 2048×2048, để phẳng trong `output_fog_4/`, **không có nhãn** | dữ liệu thực nghiệm |
+| [datatt100k.zip](https://drive.google.com/file/d/1Fmbph1NbTFhbXw3D3wCsXagcW6kxAOpq/view?usp=sharing) (~15.7 GB) | **ảnh gốc** TT100K: 18.517 train + 3.284 val, 45 lớp (id 0–44) | lấy nhãn cho ảnh sương mù; chạy trên ảnh gốc để so sánh |
+| [Thư mục model](https://drive.google.com/drive/folders/1kx-Uk4pi5vJPJFssoh5nIDTigEoADlEe) | 4 model (mục 3) | `setup_env.sh` tự tải vào `weights/` |
+
+Cả 1.048 ảnh sương mù đều có nhãn trong bộ gốc: 1.034 ảnh chỉ có ở `val`, 14 ảnh có tên ở cả `train` và `val`
+(`prepare_fog.py` dùng nhãn `val` và báo nếu nhãn train khác).
+
+**Tự động:** `DOWNLOAD_DATA=1 bash setup_env.sh` (thêm `ORIG_LABELS_ONLY=1` nếu chỉ cần nhãn của bộ gốc).
+
+**Làm tay:**
+
+```bash
+unzip datatt100k.zip -d data/                         # hoặc chỉ lấy nhãn: unzip datatt100k.zip 'datatt100k/labels/*' -d data/
+unzip output_fog_4.zip -d data/
+python prepare_fog.py --fog-dir data/output_fog_4 --labels-root data/datatt100k/labels
+```
+
+Kết quả:
 
 ```
-data/datatt100k/
-├── images/train/  (18.517 ảnh)     ├── labels/train/
-└── images/val/    (3.284 ảnh)      └── labels/val/      # thực nghiệm tấn công dùng tập val
+data/
+├── fog/images/*.png, fog/labels/*.txt     # ảnh sương mù + nhãn  -> data/tt100k_fog.yaml  (MẶC ĐỊNH khi chạy)
+└── datatt100k/images/{train,val}, labels/{train,val}              -> data/tt100k.yaml      (ảnh gốc)
 ```
 
-`data/tt100k.yaml` (setup tự tạo; nếu tạo tay thì sửa đường dẫn cho đúng máy):
+`data/tt100k_fog.yaml` do `prepare_fog.py` tạo. `data/tt100k.yaml` do setup tạo (nếu tạo tay thì sửa đường dẫn cho đúng máy):
 
 ```yaml
 train: /đường/dẫn/tới/repo/data/datatt100k/images/train
@@ -111,7 +129,7 @@ Mã thoát: `0` đạt · `2` đạt nhưng phải giảm worker · `1` không c
 Sửa phần đầu file `auto_attack.py`:
 
 - `MODELS` — danh sách model chạy lần lượt (mặc định cả 4)
-- `BASE_CONFIG` — `img_size`, `num_images` (500), `iter_atk`, `attack_freq`, `filter_images`, ...
+- `BASE_CONFIG` — `data` (mặc định `data/tt100k_fog.yaml` = ảnh sương mù), `img_size`, `num_images` (500), `iter_atk`, `attack_freq`, `filter_images`, ...
 - `PARAM_PAIRS` — các cặp `(epsilon, alpha)`
 - `NUM_WORKERS` — số cấu hình chạy song song
 
@@ -120,6 +138,7 @@ python auto_attack.py                                   # tất cả model, tu�
 python auto_attack.py --workers 2                       # song song 2 cấu hình (= python auto_attack_multi.py)
 python auto_attack.py --models weights/yolo26.pt        # chỉ chạy model chỉ định
 python auto_attack.py --num-images 100                  # đổi số ảnh
+python auto_attack.py --data data/tt100k.yaml           # chạy trên ảnh gốc thay vì ảnh sương mù
 python auto_attack.py --resume experiments/<run>        # chạy tiếp sau khi bị dừng, bỏ qua cấu hình đã xong
 python auto_attack.py --no-filter                       # không lọc ảnh mAP = 0
 python auto_attack.py --skip-preflight --gpu 1          # bỏ preflight / chọn GPU
@@ -182,6 +201,7 @@ experiments/<run>/
 | `auto_attack_multi.py` | như trên, mặc định 2 worker |
 | `test.py` | chạy 1 thực nghiệm |
 | `filter_images.py` | lọc ảnh mAP gốc > 0 |
+| `prepare_fog.py` | ghép ảnh sương mù với nhãn của bộ gốc → `data/fog/` + `data/tt100k_fog.yaml` |
 | `dct_attack.py` | thuật toán tấn công DCT |
 | `model_loader.py` | load YOLOv8 / YOLO26 / YOLOv5 / YOLOv7 về cùng giao diện |
 | `attack_stats.py` | tính SSIM/LPIPS, ghi CSV thống kê |
@@ -194,6 +214,6 @@ experiments/<run>/
 | `no kernel image is available` | torch không hỗ trợ GPU này → cập nhật driver rồi `TORCH_CUDA=cu128 bash setup_env.sh` |
 | `ImportError: libGL.so.1` | `pip uninstall opencv-python && pip install opencv-python-headless` |
 | `không thấy code yolov5/yolov7` | `bash setup_env.sh` (bước 6) |
-| `No images found` / `Labels` lỗi | kiểm tra đã có `data/datatt100k/images/val` và `labels/val`, và đường dẫn trong `data/tt100k.yaml` |
+| `No images found` / `Labels` lỗi | kiểm tra đã có `data/fog/images` + `data/fog/labels` (chạy `prepare_fog.py`) và đường dẫn trong `data/tt100k_fog.yaml` |
 | `Số lớp model / data` không khớp | model không train trên TT100K 45 lớp, hoặc `names`/`nc` trong yaml sai |
 | gdown báo lỗi / quota | Drive giới hạn lượt tải: thử lại sau, hoặc tải tay vào `weights/` |

@@ -34,8 +34,8 @@ from ultralytics.data import build_dataloader, build_yolo_dataset
 from ultralytics.utils import DEFAULT_CFG
 
 
-def default_list_name(weights, img_size, conf, iou, min_map, num):
-    return f"{Path(weights).stem}_img{img_size}_conf{conf}_iou{iou}_min{min_map}_n{num}"
+def default_list_name(weights, img_size, conf, iou, min_map, num, data='data/tt100k_fog.yaml'):
+    return f"{Path(data).stem}_{Path(weights).stem}_img{img_size}_conf{conf}_iou{iou}_min{min_map}_n{num}"
 
 
 def main(opt):
@@ -62,7 +62,8 @@ def main(opt):
 
     out_dir = Path(opt.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    name = opt.name or default_list_name(opt.weights, opt.img_size, opt.conf_thres, opt.iou_thres, opt.min_map, opt.num)
+    name = opt.name or default_list_name(opt.weights, opt.img_size, opt.conf_thres, opt.iou_thres, opt.min_map, opt.num,
+                                           opt.data)
     txt_path, csv_path, meta_path = out_dir / f'{name}.txt', out_dir / f'{name}.csv', out_dir / f'{name}.json'
 
     kept, scanned, no_label = [], 0, 0
@@ -123,7 +124,7 @@ def main(opt):
 def get_parser():
     p = argparse.ArgumentParser(description='Lọc ảnh có mAP gốc > ngưỡng trước khi tấn công')
     p.add_argument('--weights', default='weights/yolov8_best.pt')
-    p.add_argument('--data', default='data/tt100k.yaml')
+    p.add_argument('--data', default='data/tt100k_fog.yaml')
     p.add_argument('--task', default='val')
     p.add_argument('--img-list', default='', help='Lọc từ file .txt thay vì từ yaml')
     p.add_argument('--img-size', type=int, default=2048)

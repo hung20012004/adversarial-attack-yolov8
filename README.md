@@ -7,8 +7,10 @@ bash setup_env.sh                      # 1. cài toàn bộ + tải 4 model + ki
 DOWNLOAD_DATA=1 bash setup_env.sh      # 2. tải ảnh sương mù + nhãn từ dataset gốc -> data/fog/ (hoặc làm tay, xem mục 2)
 source .venv/bin/activate
 python preflight.py --weights weights/yolov8_best.pt --workers 2 --num-configs 8   # 3. kiểm tra lại với dữ liệu thật
-python auto_attack.py                  # 4. chạy tất cả model x tất cả cấu hình
+python auto_attack.py                  # 4. chạy tất cả model x tất cả cấu hình trên ẢNH SƯƠNG MÙ
 ```
+
+Dữ liệu chạy chính là **ảnh sương mù**; ảnh gốc chủ yếu để test (`--data data/tt100k.yaml`) và để lấy nhãn — xem mục 2.
 
 ## 1. Cài đặt — `setup_env.sh`
 
@@ -46,37 +48,49 @@ Cài tay (nếu không dùng script): cài PyTorch theo https://pytorch.org/get-
 
 ## 2. Dữ liệu
 
-Thực nghiệm tấn công chạy trên **ảnh sương mù**. Bộ ảnh sương mù không kèm nhãn, nên nhãn được lấy từ bộ ảnh gốc
-(cùng tên file, cùng kích thước 2048×2048, nên nhãn YOLO dùng lại nguyên vẹn).
+> **Ảnh cần chạy thực nghiệm là ẢNH SƯƠNG MÙ.**
+> Ảnh gốc chủ yếu để test (chạy thử, đối chiếu), và để lấy nhãn cho ảnh sương mù.
 
-| Nguồn | Nội dung | Dùng để |
+| | Ảnh sương mù — **dữ liệu chạy chính** | Ảnh gốc — **để test** |
 |---|---|---|
-| [output_fog_4.zip](https://drive.google.com/file/d/1X5pdPAgznM4GvHiBDHtk-wAuz_RUY94t/view?usp=sharing) (~2.4 GB) | **1.048 ảnh sương mù** PNG 2048×2048, để phẳng trong `output_fog_4/`, **không có nhãn** | dữ liệu thực nghiệm |
-| [datatt100k.zip](https://drive.google.com/file/d/1Fmbph1NbTFhbXw3D3wCsXagcW6kxAOpq/view?usp=sharing) (~15.7 GB) | **ảnh gốc** TT100K: 18.517 train + 3.284 val, 45 lớp (id 0–44) | lấy nhãn cho ảnh sương mù; chạy trên ảnh gốc để so sánh |
-| [Thư mục model](https://drive.google.com/drive/folders/1kx-Uk4pi5vJPJFssoh5nIDTigEoADlEe) | 4 model (mục 3) | `setup_env.sh` tự tải vào `weights/` |
+| Link | [output_fog_4.zip](https://drive.google.com/file/d/1X5pdPAgznM4GvHiBDHtk-wAuz_RUY94t/view?usp=sharing) (~2.4 GB) | [datatt100k.zip](https://drive.google.com/file/d/1Fmbph1NbTFhbXw3D3wCsXagcW6kxAOpq/view?usp=sharing) (~15.7 GB) |
+| Nội dung | 1.048 ảnh PNG 2048×2048, **không kèm nhãn** | TT100K: 18.517 ảnh train + 3.284 ảnh val, có nhãn, 45 lớp (id 0–44) |
+| Sau khi chuẩn bị | `data/fog/images` + `data/fog/labels` | `data/datatt100k/images/{train,val}` + `labels/{train,val}` |
+| File yaml | `data/tt100k_fog.yaml` — **mặc định** của mọi script | `data/tt100k.yaml` — chỉ dùng khi truyền `--data data/tt100k.yaml` |
 
-Cả 1.048 ảnh sương mù đều có nhãn trong bộ gốc: 1.034 ảnh chỉ có ở `val`, 14 ảnh có tên ở cả `train` và `val`
-(`prepare_fog.py` dùng nhãn `val` và báo nếu nhãn train khác).
+Model: [thư mục Google Drive](https://drive.google.com/drive/folders/1kx-Uk4pi5vJPJFssoh5nIDTigEoADlEe) (4 model, xem mục 3);
+`setup_env.sh` tự tải vào `weights/`.
 
-**Tự động:** `DOWNLOAD_DATA=1 bash setup_env.sh` (thêm `ORIG_LABELS_ONLY=1` nếu chỉ cần nhãn của bộ gốc).
+**Nhãn của ảnh sương mù:** ảnh sương mù giữ nguyên tên file và kích thước 2048×2048 của ảnh gốc, nên `prepare_fog.py` lấy
+nhãn YOLO từ bộ gốc theo tên file. Cả 1.048 ảnh đều có nhãn: 1.034 ảnh chỉ có ở `val`, 14 ảnh có tên ở cả `train` và `val`
+(dùng nhãn `val`, có báo nếu nhãn train khác). Vì vậy **vẫn cần bộ gốc**, ít nhất là phần `labels/`.
 
-**Làm tay:**
+### Chuẩn bị
+
+Tự động:
 
 ```bash
-unzip datatt100k.zip -d data/                         # hoặc chỉ lấy nhãn: unzip datatt100k.zip 'datatt100k/labels/*' -d data/
-unzip output_fog_4.zip -d data/
+DOWNLOAD_DATA=1 bash setup_env.sh                      # tải cả 2 bộ (cần ~40 GB trống)
+DOWNLOAD_DATA=1 ORIG_LABELS_ONLY=1 bash setup_env.sh   # chỉ chạy ảnh sương mù: bộ gốc chỉ giải nén nhãn (~20 GB trống)
+```
+
+Làm tay:
+
+```bash
+unzip output_fog_4.zip -d data/                        # ảnh sương mù -> data/output_fog_4/
+unzip datatt100k.zip -d data/                          # ảnh gốc (hoặc chỉ nhãn: unzip datatt100k.zip 'datatt100k/labels/*' -d data/)
 python prepare_fog.py --fog-dir data/output_fog_4 --labels-root data/datatt100k/labels
+# -> data/fog/images, data/fog/labels, data/tt100k_fog.yaml
 ```
 
-Kết quả:
+### Chạy
 
-```
-data/
-├── fog/images/*.png, fog/labels/*.txt     # ảnh sương mù + nhãn  -> data/tt100k_fog.yaml  (MẶC ĐỊNH khi chạy)
-└── datatt100k/images/{train,val}, labels/{train,val}              -> data/tt100k.yaml      (ảnh gốc)
+```bash
+python auto_attack.py                                  # ảnh sương mù (mặc định)
+python auto_attack.py --data data/tt100k.yaml          # test trên ảnh gốc
 ```
 
-`data/tt100k_fog.yaml` do `prepare_fog.py` tạo. `data/tt100k.yaml` do setup tạo (nếu tạo tay thì sửa đường dẫn cho đúng máy):
+`data/tt100k.yaml` (ảnh gốc) do `setup_env.sh` tạo. Nếu tạo tay thì sửa đường dẫn cho đúng máy:
 
 ```yaml
 train: /đường/dẫn/tới/repo/data/datatt100k/images/train
@@ -87,6 +101,9 @@ names: ['i2','i4','i5','il100','il60','il80','io','ip','p10','p11','p12','p19','
         'pl40','pl5','pl50','pl60','pl70','pl80','pm20','pm30','pm55','pn','pne','po','pr40','w13','w32',
         'w55','w57','w59','wo']
 ```
+
+Ảnh sương mù làm model phát hiện kém hơn, nên trong 1.048 ảnh có thể **không đủ 500 ảnh có mAP gốc > 0**. Khi đó
+runner báo số ảnh lọc được và chạy với đúng số ảnh đó.
 
 ## 3. Các model hỗ trợ
 
@@ -138,7 +155,7 @@ python auto_attack.py                                   # tất cả model, tu�
 python auto_attack.py --workers 2                       # song song 2 cấu hình (= python auto_attack_multi.py)
 python auto_attack.py --models weights/yolo26.pt        # chỉ chạy model chỉ định
 python auto_attack.py --num-images 100                  # đổi số ảnh
-python auto_attack.py --data data/tt100k.yaml           # chạy trên ảnh gốc thay vì ảnh sương mù
+python auto_attack.py --data data/tt100k.yaml           # test trên ảnh gốc (mặc định chạy ảnh sương mù)
 python auto_attack.py --resume experiments/<run>        # chạy tiếp sau khi bị dừng, bỏ qua cấu hình đã xong
 python auto_attack.py --no-filter                       # không lọc ảnh mAP = 0
 python auto_attack.py --skip-preflight --gpu 1          # bỏ preflight / chọn GPU

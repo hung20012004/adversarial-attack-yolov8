@@ -1,5 +1,6 @@
 import argparse
 import csv
+import sys
 import time
 import yaml
 import cv2  
@@ -7,13 +8,15 @@ import torch
 import numpy as np
 from pathlib import Path
 from tqdm import tqdm
-from ultralytics import YOLO
+from model_loader import load_model
 from ultralytics.utils import ops
 from ultralytics.utils.nms import non_max_suppression
 from ultralytics.utils.metrics import ConfusionMatrix, box_iou
 from ultralytics.data import build_dataloader, build_yolo_dataset
 from ultralytics.cfg import get_cfg
 from ultralytics.utils import DEFAULT_CFG
+
+from attack_stats import IMAGE_FIELDS, PerceptualMetrics, summarize_csv, write_row_atomic
 
 if Path('dct_attack.py').exists():
     from dct_attack import DCT4OD_mAP, set_seed
@@ -103,8 +106,7 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
     save_dir = Path(opt.project) / opt.name
     save_dir.mkdir(parents=True, exist_ok=True)
     
-    yolo_model = YOLO(weights)
-    model = yolo_model.model.to(device)
+    model = load_model(weights, device)  # hỗ trợ YOLOv8/YOLO26/YOLOv5/YOLOv7
     
     half = device.type != 'cpu' and half_precision and not opt.attack
     if half:
@@ -119,7 +121,7 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
     if opt.attack:
         batch_size = 1
         print(f"{colorstr('Attack:')} Forcing batch_size=1 for attack mode")
-    dataset_path = data_dict[task]
+    dataset_path = opt.img_list if opt.img_list else data_dict[task]
     gs = max(int(model.stride.max()), 32) if hasattr(model, 'stride') else 32
     
     cfg = get_cfg(DEFAULT_CFG)
@@ -154,6 +156,28 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
     attacker = None
     summary_file = None
     summary_writer = None
+    metrics = None
+    run_start = time.time()
+    total_to_attack = min(opt.attack_imgs, len(dataset)) if opt.attack else 0
+    config_info = {
+        'epsilon': opt.epsilon, 'alpha': opt.alpha, 'attack_freq': opt.attack_freq,
+        'iter_atk': opt.max_iter, 'img_size': imgsz, 'target_map_reduction': opt.target_map_reduction,
+        'weights': weights, 'img_list': opt.img_list or '',
+    }
+
+    def write_config_summary(status, extra=None):
+        """Ghi đè config_summary.csv: trung bình chạy của tất cả ảnh đã xong."""
+        row = dict(config_info)
+        row.update(summarize_csv(save_dir / 'attack_summary.csv'))
+        elapsed = time.time() - run_start
+        done = row.get('n_done', 0) + row.get('n_errors', 0)
+        row['n_target'] = total_to_attack
+        row['elapsed_min'] = round(elapsed / 60, 2)
+        row['eta_min'] = round(elapsed / done * (total_to_attack - done) / 60, 2) if done else None
+        row['status'] = status
+        if extra:
+            row.update(extra)
+        write_row_atomic(save_dir / 'config_summary.csv', row)
     
     if opt.attack:
         print(f"\n{colorstr('Attack:')} Initializing DCT4OD_mAP attacker...")
@@ -171,6 +195,11 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
         )
         summary_path = save_dir / 'attack_summary.csv'
         summary_file = open(summary_path, 'w', newline='', encoding='utf-8', buffering=1)
+        summary_writer = csv.DictWriter(summary_file, fieldnames=IMAGE_FIELDS, extrasaction='ignore')
+        summary_writer.writeheader()
+        summary_file.flush()
+        metrics = PerceptualMetrics(device, enable=not opt.no_perceptual)
+        write_config_summary('running')
 
     for batch_i, batch in enumerate(tqdm(dataloader, desc=s)):
         img = batch['img'].to(device, non_blocking=True)
@@ -197,10 +226,10 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
         nb, _, height, width = img.shape
 
         if attacker and batch_i < opt.attack_imgs:
+            input_dtype = img.dtype
+            image_name = Path(paths[0]).name
+            summary_item = {'image_name': image_name, 'error': ''}
             try:
-                input_dtype = img.dtype
-                image_name = Path(paths[0]).name
-                
                 attack_results = attacker.run(
                     original_image=img.clone(),
                     targets=targets,
@@ -208,39 +237,54 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
                     image_path=paths[0],
                     save_dir=save_dir
                 )
-                
+
                 attack_results['image_name'] = image_name
+                adv_img = attack_results.pop('adversarial_image', None)
                 attack_stats_list.append(attack_results)
-                
-                summary_item = {
-                    'image_name': image_name,
+
+                summary_item.update({
                     'success': bool(attack_results.get('success')),
                     'attack_time_s': round(attack_results.get('attack_time', 0), 2),
                     'iterations_ran': attack_results.get('iterations_ran'),
                     'map_reduction_percent': round(attack_results.get('map_reduction_percent', 0), 2),
                     'original_map': round(attack_results.get('original_metrics', {}).get('map', 0), 4),
                     'adversarial_map': round(attack_results.get('adversarial_metrics', {}).get('map', 0), 4),
-                }
-                if summary_writer is None:
-                    summary_writer = csv.DictWriter(summary_file, fieldnames=summary_item.keys())
-                    summary_writer.writeheader()
-                    summary_file.flush()
-                    
-                summary_writer.writerow(summary_item)
-                summary_file.flush()
-                
-                if attack_results.get('adversarial_image') is not None:
-                    adv_img = attack_results['adversarial_image']
+                    'original_map50': round(attack_results.get('original_metrics', {}).get('map50', 0), 4),
+                })
+
+                if adv_img is not None:
+                    summary_item.update(metrics.compute(img.float(), adv_img, shapes[0]))
                     adv_np = adv_img.squeeze(0).permute(1, 2, 0).cpu().detach().numpy() * 255
                     adv_np = adv_np.astype(np.uint8)[:, :, ::-1]
                     save_final_path = save_dir / f"{Path(paths[0]).stem}_adv_FINAL.png"
                     cv2.imwrite(str(save_final_path), adv_np)
                     img = adv_img.to(dtype=input_dtype)
+                    del adv_img
 
+            except getattr(torch.cuda, 'OutOfMemoryError', MemoryError) as e:
+                summary_item['error'] = 'CUDA_OOM'
+                print(f"\nCUDA OUT OF MEMORY tại ảnh {paths[0]}: {e}")
             except Exception as e:
+                summary_item['error'] = f"{type(e).__name__}: {e}"[:200]
                 print(f"\nError attacking image {paths[0]}: {e}")
                 import traceback
                 traceback.print_exc()
+            finally:
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+
+            # Ghi ngay kết quả của ảnh này + cập nhật trung bình chạy của cấu hình
+            summary_writer.writerow(summary_item)
+            summary_file.flush()
+            write_config_summary('running')
+
+            if opt.max_errors and summary_item['error']:
+                n_err = summarize_csv(save_dir / 'attack_summary.csv').get('n_errors', 0)
+                if n_err >= opt.max_errors:
+                    summary_file.close()
+                    write_config_summary('failed', {'fail_reason': f'{n_err} ảnh lỗi (>= --max-errors)'})
+                    print(f"\n{colorstr('Attack:')} Quá nhiều lỗi ({n_err}), dừng cấu hình này.")
+                    sys.exit(3)
 
         with torch.no_grad():
             t = time.time()
@@ -313,6 +357,10 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
 
     if opt.attack and summary_file:
         summary_file.close()
+        write_config_summary('done', {
+            'dataset_P_adv': round(float(mp), 6), 'dataset_R_adv': round(float(mr), 6),
+            'dataset_map50_adv': round(float(map50), 6), 'dataset_map_adv': round(float(map_val), 6),
+        })
         print("\n" + "="*80)
         print(" ADVERSARIAL ATTACK SUMMARY")
         print("="*80)
@@ -330,7 +378,7 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(prog='test.py')
-    parser.add_argument('--weights', type=str, default='yolov8n.pt')
+    parser.add_argument('--weights', type=str, default='weights/yolov8_best.pt')
     parser.add_argument('--data', type=str, default='data/tt100k.yaml')
     parser.add_argument('--batch-size', type=int, default=4)
     parser.add_argument('--img-size', type=int, default=2048)
@@ -357,6 +405,11 @@ if __name__ == '__main__':
     parser.add_argument('--alpha', type=float, default=0.1)
     parser.add_argument('--iter-atk', type=int, default=1000)
     parser.add_argument('--target_map_reduction', type=float, default=1)
+    parser.add_argument('--img-list', type=str, default='',
+                        help='File .txt chứa danh sách ảnh (từ filter_images.py) thay cho val trong yaml')
+    parser.add_argument('--no-perceptual', action='store_true', help='Không tính SSIM/LPIPS')
+    parser.add_argument('--max-errors', type=int, default=5,
+                        help='Dừng cấu hình nếu số ảnh lỗi (OOM...) đạt ngưỡng này (0 = không dừng)')
 
     opt = parser.parse_args()
     opt.max_iter = opt.iter_atk 

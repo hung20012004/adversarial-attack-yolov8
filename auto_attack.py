@@ -200,7 +200,9 @@ class ExperimentRunner:
         if cfg_csv.exists():
             try:
                 cs = pd.read_csv(cfg_csv).iloc[0].to_dict()
-                extra = {k: cs.get(k) for k in ('dataset_map50_adv', 'dataset_map_adv', 'fail_reason') if k in cs}
+                extra = {k: cs.get(k) for k in ('dataset_map_clean', 'dataset_map_adv', 'dataset_map_reduction',
+                                                   'dataset_map50_clean', 'dataset_map50_adv', 'dataset_map50_reduction',
+                                                   'fail_reason') if k in cs}
             except Exception:
                 pass
         log_txt = (exp_dir / 'run.log').read_text(encoding='utf-8', errors='ignore')[-20000:].lower()
@@ -213,6 +215,7 @@ class ExperimentRunner:
             append_row(self.overall_csv, row)
         tqdm.write(f"   -> {Path(self.weights).stem}/{name}: {status} | ảnh {stats.get('n_done')}/{self.n_images} | "
                    f"success {stats.get('success_rate')}% | giảm mAP TB {stats.get('avg_map_reduction')}% | "
+                   f"giảm mAP gộp {extra.get('dataset_map_reduction')}% | "
                    f"SSIM {stats.get('avg_ssim')} | LPIPS {stats.get('avg_lpips')}  (đã ghi {self.overall_csv.name})")
         return name, status
 
@@ -290,7 +293,7 @@ class ExperimentRunner:
         # Giữ dòng mới nhất cho mỗi cấu hình (sau khi chạy lại)
         keys = ['model', 'exp_name'] if 'model' in df.columns else ['exp_name']
         df = df.drop_duplicates(keys, keep='last')
-        cols = [c for c in ['model', 'exp_name', 'status', 'n_done', 'success_rate', 'avg_map_reduction', 'avg_original_map',
+        cols = [c for c in ['model', 'exp_name', 'status', 'n_done', 'success_rate', 'avg_map_reduction', 'dataset_map_reduction', 'avg_original_map',
                             'avg_adversarial_map', 'avg_ssim', 'avg_lpips', 'avg_attack_time'] if c in df.columns]
         pd.set_option('display.width', 200)
         print('\n' + '=' * 80 + '\n KẾT QUẢ TỔNG HỢP\n' + '=' * 80)

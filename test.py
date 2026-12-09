@@ -201,6 +201,68 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
         metrics = PerceptualMetrics(device, enable=not opt.no_perceptual)
         write_config_summary('running')
 
+    # Thống kê của ẢNH GỐC (chưa tấn công) để sau khi chạy xong tính mAP gộp gốc -> % giảm mAP toàn bộ
+    stats_clean = []
+
+    def eval_batch(im, targets, paths, shapes):
+        """Chạy model + NMS trên batch ảnh, trả về list (correct, conf, pred_cls, tcls) cho từng ảnh."""
+        _, _, height, width = im.shape
+        with torch.no_grad():
+            out = model(im, augment=augment)
+            if isinstance(out, tuple):
+                out = out[0]
+            out = non_max_suppression(out, conf_thres=conf_thres, iou_thres=iou_thres, multi_label=True)
+
+        res = []
+        iouv = torch.linspace(0.5, 0.95, 10).to(device)
+        for si, pred in enumerate(out):
+            labels = targets[targets[:, 0] == si, 1:]
+            nl = len(labels)
+            tcls = labels[:, 0].tolist() if nl else []
+
+            if len(pred) == 0:
+                if nl:
+                    res.append((torch.zeros(0, 10, dtype=torch.bool), torch.Tensor(), torch.Tensor(), tcls))
+                continue
+
+            predn = pred.clone()
+            scale_boxes(im[si].shape[1:], predn[:, :4], shapes[si][0], shapes[si][1])
+
+            correct = torch.zeros(pred.shape[0], 10, dtype=torch.bool, device=device)
+            if nl:
+                detected = []
+                tcls_tensor = labels[:, 0]
+                tbox = xywh2xyxy(labels[:, 1:5])
+                tbox[:, [0, 2]] *= width
+                tbox[:, [1, 3]] *= height
+                scale_boxes(im[si].shape[1:], tbox, shapes[si][0], shapes[si][1])
+                for c in torch.unique(tcls_tensor):
+                    ti = (c == tcls_tensor).nonzero(as_tuple=False).view(-1)
+                    pi = (c == pred[:, 5]).nonzero(as_tuple=False).view(-1)
+                    if pi.shape[0]:
+                        ious, i = box_iou(predn[pi, :4], tbox[ti]).max(1)
+                        detected_set = set()
+                        for j in (ious > iouv[0]).nonzero(as_tuple=False):
+                            d = ti[i[j]]
+                            if d.item() not in detected_set:
+                                detected_set.add(d.item())
+                                detected.append(d)
+                                correct[pi[j]] = ious[j] > iouv
+                                if len(detected) == nl:
+                                    break
+            res.append((correct.cpu(), pred[:, 4].cpu(), pred[:, 5].cpu(), tcls))
+        return res
+
+    def dataset_map(stats_list):
+        """mAP gộp toàn bộ ảnh từ list thống kê -> (P, R, mAP@.5, mAP@.5:.95)."""
+        if not stats_list:
+            return 0., 0., 0., 0.
+        st = [np.concatenate(x, 0) for x in zip(*stats_list)]
+        if not (len(st) and st[0].any()):
+            return 0., 0., 0., 0.
+        _, _, p_, r_, _, ap_, _ = ap_per_class(*st, plot=False, names=names)
+        return float(p_.mean()), float(r_.mean()), float(ap_[:, 0].mean()), float(ap_.mean(1).mean())
+
     for batch_i, batch in enumerate(tqdm(dataloader, desc=s)):
         img = batch['img'].to(device, non_blocking=True)
         img = img.half() if half else img.float()
@@ -224,8 +286,10 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
             shapes.append((ori, pad))
         
         nb, _, height, width = img.shape
+        img_clean = None
 
         if attacker and batch_i < opt.attack_imgs:
+            img_clean = img.clone()  # giữ ảnh gốc (img sẽ bị thay bằng ảnh tấn công)
             input_dtype = img.dtype
             image_name = Path(paths[0]).name
             summary_item = {'image_name': image_name, 'error': ''}
@@ -286,54 +350,16 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
                     print(f"\n{colorstr('Attack:')} Quá nhiều lỗi ({n_err}), dừng cấu hình này.")
                     sys.exit(3)
 
-        with torch.no_grad():
-            t = time.time()
-            out = model(img, augment=augment)
-            t0 += time.time() - t
-            if isinstance(out, tuple):
-                out = out[0]
-            out = non_max_suppression(out, conf_thres=conf_thres, iou_thres=iou_thres, multi_label=True)
-            t1 += time.time() - t
+        # Ảnh sau tấn công (hoặc ảnh gốc nếu không tấn công)
+        t = time.time()
+        stats.extend(eval_batch(img, targets, paths, shapes))
+        t0 += time.time() - t
+        t1 += time.time() - t
+        seen += nb
 
-        for si, pred in enumerate(out):
-            labels = targets[targets[:, 0] == si, 1:]
-            nl = len(labels)
-            tcls = labels[:, 0].tolist() if nl else []
-            path = Path(paths[si])
-            seen += 1
-
-            if len(pred) == 0:
-                if nl:
-                    stats.append((torch.zeros(0, 10, dtype=torch.bool), torch.Tensor(), torch.Tensor(), tcls))
-                continue
-
-            predn = pred.clone()
-            scale_boxes(img[si].shape[1:], predn[:, :4], shapes[si][0], shapes[si][1])
-
-            correct = torch.zeros(pred.shape[0], 10, dtype=torch.bool, device=device)
-            if nl:
-                detected = []
-                tcls_tensor = labels[:, 0]
-                tbox = xywh2xyxy(labels[:, 1:5])
-                tbox[:, [0, 2]] *= width
-                tbox[:, [1, 3]] *= height
-                scale_boxes(img[si].shape[1:], tbox, shapes[si][0], shapes[si][1])
-                iouv = torch.linspace(0.5, 0.95, 10).to(device)
-                for cls in torch.unique(tcls_tensor):
-                    ti = (cls == tcls_tensor).nonzero(as_tuple=False).view(-1)
-                    pi = (cls == pred[:, 5]).nonzero(as_tuple=False).view(-1)
-                    if pi.shape[0]:
-                        ious, i = box_iou(predn[pi, :4], tbox[ti]).max(1)
-                        detected_set = set()
-                        for j in (ious > iouv[0]).nonzero(as_tuple=False):
-                            d = ti[i[j]]
-                            if d.item() not in detected_set:
-                                detected_set.add(d.item())
-                                detected.append(d)
-                                correct[pi[j]] = ious[j] > iouv
-                                if len(detected) == nl:
-                                    break
-            stats.append((correct.cpu(), pred[:, 4].cpu(), pred[:, 5].cpu(), tcls))
+        # Ảnh gốc của chính những ảnh đã tấn công -> dùng tính mAP gộp ban đầu
+        if attacker and img_clean is not None:
+            stats_clean.extend(eval_batch(img_clean, targets, paths, shapes))
 
         if opt.attack and batch_i + 1 >= opt.attack_imgs:
             print(f"\n{colorstr('Attack:')} Reached limit of {opt.attack_imgs} images. Stopping.")
@@ -357,9 +383,17 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
 
     if opt.attack and summary_file:
         summary_file.close()
+        # mAP gộp ban đầu (trên đúng các ảnh đã tấn công) và % giảm tính SAU KHI chạy xong
+        cp, cr, cmap50, cmap = dataset_map(stats_clean)
+        red = (cmap - float(map_val)) / cmap * 100 if cmap > 0 else None
+        red50 = (cmap50 - float(map50)) / cmap50 * 100 if cmap50 > 0 else None
         write_config_summary('done', {
             'dataset_P_adv': round(float(mp), 6), 'dataset_R_adv': round(float(mr), 6),
             'dataset_map50_adv': round(float(map50), 6), 'dataset_map_adv': round(float(map_val), 6),
+            'dataset_P_clean': round(cp, 6), 'dataset_R_clean': round(cr, 6),
+            'dataset_map50_clean': round(cmap50, 6), 'dataset_map_clean': round(cmap, 6),
+            'dataset_map_reduction': round(red, 4) if red is not None else None,
+            'dataset_map50_reduction': round(red50, 4) if red50 is not None else None,
         })
         print("\n" + "="*80)
         print(" ADVERSARIAL ATTACK SUMMARY")
@@ -371,6 +405,10 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
              success_rate = sum(1 for x in attack_stats_list if x.get('success')) / num
              print(f"Total images attacked: {num}")
              print(f"Success rate: {success_rate:.2%}")
+        print(f"mAP@.5:.95 gộp: gốc {cmap:.4f} -> sau {float(map_val):.4f} | giảm "
+              f"{red:.2f}%" if red is not None else "mAP gốc = 0, không tính được % giảm")
+        print(f"mAP@.5     gộp: gốc {cmap50:.4f} -> sau {float(map50):.4f} | giảm "
+              f"{red50:.2f}%" if red50 is not None else "mAP@.5 gốc = 0")
         print("="*80)
 
     model.float()

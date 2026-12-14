@@ -4,8 +4,12 @@ Load mọi loại checkpoint YOLO về CÙNG một giao diện để test.py / d
 Hỗ trợ:
   - ultralytics  : YOLOv8, YOLO11, YOLO26 ...      (yolov8_best.pt, yolo26.pt)
   - yolov5       : repo gốc ultralytics/yolov5      (yolov5_best.pt = YOLOv5x, train ở commit eed9bc19)
-  - yolov7       : repo WongKinYiu/yolov7 (IDetect)  (yoloCCA.pt = cấu hình yolov7-zpd.yaml, chỉ dùng module gốc
-                   của YOLOv7: Conv/Concat/MP/SPPCSPC/RepConv/IDetect - không có module "CCA" riêng)
+  - yolov7       : repo WongKinYiu/yolov7 (IDetect)
+  - yolocca      : YOLO-CCA (train bằng yolov7-cca.yaml: 4 khối ELAN ở head thay bằng CCA = ngữ cảnh cục bộ
+                   + ngữ cảnh toàn cục + TransformerBlock). Code của nhóm đặt trong yolocca/ (models/, utils/).
+                   Tự nhận diện khi checkpoint có lớp CCA / CCA1 / CCA2.
+                   Lưu ý: TransformerBlock chạy attention trên TOÀN BỘ pixel của feature map -> VRAM tăng theo
+                   (H*W)^2. img_size 2048 cần ~68 GB/lớp ở P3 -> dùng img_size nhỏ (640) cho model này.
 
 Lưu ý YOLOv7 IDetect: gán in-place lên output sigmoid -> không backward qua z được; fuse() sửa trọng số in-place
 -> phải tắt requires_grad của tham số. Adapter bên dưới xử lý cả hai.
@@ -16,6 +20,7 @@ Lưu ý YOLOv7 IDetect: gán in-place lên output sigmoid -> không backward qua
 Các thuộc tính chung: .stride, .names (dict), .model[-1].nc
 
 Code yolov5 / yolov7 được setup_env.sh clone vào third_party/ (đổi bằng biến môi trường YOLOV5_DIR / YOLOV7_DIR).
+Code YOLO-CCA nằm sẵn trong yolocca/ (đổi bằng YOLOCCA_DIR).
 """
 import io
 import os
@@ -31,8 +36,13 @@ ROOT = Path(__file__).resolve().parent
 THIRD_PARTY = {
     'yolov5': Path(os.environ.get('YOLOV5_DIR', ROOT / 'third_party' / 'yolov5')),
     'yolov7': Path(os.environ.get('YOLOV7_DIR', ROOT / 'third_party' / 'yolov7')),
+    'yolocca': Path(os.environ.get('YOLOCCA_DIR', ROOT / 'yolocca')),
 }
 YOLOV7_MARKERS = ('ImplicitA', 'ImplicitM', 'IDetect', 'IAuxDetect', 'IBin', 'SPPCSPC', 'RepConv', 'MP')
+# Module chỉ có trong code YOLO-CCA (repo yolov7 gốc không có) -> phải nạp bằng yolocca/
+# Chỉ dùng tên CHỈ có ở YOLO-CCA: C3TR / TransformerBlock cũng có trong yolov5 / yolov7 gốc -> không dùng làm dấu hiệu
+YOLOCCA_MARKERS = ('CCA', 'CCA1', 'CCA2')
+CCA_MAX_IMG_SIZE = 1024  # trên mức này attention của TransformerBlock gần như chắc chắn OOM
 
 
 def pickled_globals(weights):
@@ -59,6 +69,8 @@ def detect_format(weights):
         return 'ultralytics'
     if any(g.startswith('models.') for g in globs):
         names = {g.rsplit('.', 1)[-1] for g in globs if g.startswith('models.')}
+        if names & set(YOLOCCA_MARKERS):
+            return 'yolocca'
         return 'yolov7' if names & set(YOLOV7_MARKERS) else 'yolov5'
     return 'ultralytics'
 
@@ -112,17 +124,26 @@ def _torch_load(path):
         return torch.load(path, map_location='cpu')
 
 
-def _load_legacy(weights, family):
+def use_repo(family):
+    """Đưa code của họ model (yolov5 / yolov7 / yolocca) lên sys.path để import 'models' / 'utils' đúng bản."""
     repo = THIRD_PARTY[family]
     if not (repo / 'models' / 'yolo.py').exists():
-        raise FileNotFoundError(f'{weights} là checkpoint {family} nhưng không thấy code {family} tại {repo}. '
-                                f'Chạy: bash setup_env.sh (hoặc git clone repo {family} vào đó)')
-    # 'models' / 'utils' của yolov5 và yolov7 trùng tên -> mỗi tiến trình chỉ nạp 1 họ
+        hint = ('giải nén code YOLO-CCA (models/, utils/) vào đó hoặc đặt YOLOCCA_DIR' if family == 'yolocca'
+                else f'chạy: bash setup_env.sh (hoặc git clone repo {family} vào đó)')
+        raise FileNotFoundError(f'Không thấy code {family} tại {repo} -> {hint}')
+    # 'models' / 'utils' của yolov5 / yolov7 / yolocca trùng tên -> mỗi tiến trình chỉ nạp 1 họ
     for k in [k for k in sys.modules if k in ('models', 'utils') or k.startswith(('models.', 'utils.'))]:
         mod_file = getattr(sys.modules[k], '__file__', '') or ''
         if not mod_file.startswith(str(repo)):
             del sys.modules[k]
+    if str(repo) in sys.path:
+        sys.path.remove(str(repo))
     sys.path.insert(0, str(repo))
+    return repo
+
+
+def _load_legacy(weights, family):
+    use_repo(family)
     net = _prepare_legacy(weights, family)
     try:
         # Gộp Conv+BN, RepConv, ImplicitA/M vào conv (giống attempt_load gốc). IDetect.fuse() sửa trọng số in-place
@@ -163,6 +184,11 @@ def _prepare_legacy(weights, family):
                               ('dynamic', False)):
                 if not hasattr(m, attr):
                     setattr(m, attr, val)
+            # IDetect trong code YOLO-CCA không có fuse()/fuseforward() nhưng Model.fuse() vẫn gọi
+            # -> giữ nguyên head (ImplicitA/M không gộp vào conv; kết quả giống hệt, chỉ chậm hơn chút)
+            if t in ('IDetect', 'IAuxDetect') and not hasattr(m, 'fuseforward'):
+                m.fuse = lambda: None
+                m.fuseforward = m.forward
     return net.eval()
 
 

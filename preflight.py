@@ -133,7 +133,8 @@ def check_files(rep, opt):
         if fmt in THIRD_PARTY:
             repo = THIRD_PARTY[fmt]
             ok = (repo / 'models' / 'yolo.py').exists()
-            rep.add(OK if ok else FAIL, f'Code {fmt}', str(repo) if ok else f'thiếu {repo} -> chạy bash setup_env.sh')
+            fix = 'cần thư mục yolocca/ (models/, utils/) trong repo' if fmt == 'yolocca' else 'chạy bash setup_env.sh'
+            rep.add(OK if ok else FAIL, f'Code {fmt}', str(repo) if ok else f'thiếu {repo} -> {fix}')
 
     have_data = False
     if opt.img_list:

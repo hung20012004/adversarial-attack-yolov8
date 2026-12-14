@@ -39,8 +39,15 @@ MODELS = [
     'weights/yolov8_best.pt',   # YOLOv8 (ultralytics)
     'weights/yolo26.pt',        # YOLO26 (ultralytics, tự chuyển head end2end -> one2many để có gradient)
     'weights/yolov5_best.pt',   # YOLOv5 (repo ultralytics/yolov5)
-    'weights/yoloCCA.pt',       # YOLOv7 (repo WongKinYiu/yolov7)
+    'weights/yoloCCA.pt',       # YOLO-CCA (code trong yolocca/)
 ]
+
+# Kích thước ảnh riêng cho từng loại model (ghi đè BASE_CONFIG['img_size']).
+# YOLO-CCA: TransformerBlock tính attention trên toàn bộ pixel feature map -> VRAM ~ (H*W)^2,
+# img_size 2048 cần ~68 GB cho 1 lớp attention ở P3 -> bắt buộc dùng ảnh nhỏ.
+IMG_SIZE_BY_FORMAT = {
+    'yolocca': 640,
+}
 
 BASE_CONFIG = {
     'data': 'data/tt100k_fog.yaml',   # ảnh sương mù (prepare_fog.py); ảnh gốc: data/tt100k.yaml
@@ -79,6 +86,7 @@ def exp_name_of(eps, alpha):
 class ExperimentRunner:
     def __init__(self, cfg, param_pairs, models, num_workers=1, resume=None, skip_preflight=False, gpu=0):
         self.cfg = cfg
+        self.base_cfg = dict(cfg)
         self.param_pairs = list(param_pairs)
         self.models = list(models)
         self.requested_workers = max(1, min(num_workers, len(self.param_pairs)))
@@ -248,6 +256,7 @@ class ExperimentRunner:
                 skipped.append((weights, 'không có file'))
                 continue
             self.weights = weights
+            self.cfg = self.cfg_for(weights)
             self.model_dir = self.results_dir / Path(weights).stem
             self.model_dir.mkdir(parents=True, exist_ok=True)
             self.num_workers = self.requested_workers
@@ -263,6 +272,21 @@ class ExperimentRunner:
             for w, why in skipped:
                 print(f'  - {w}: {why}')
         return 1 if len(skipped) == len(self.models) else 0
+
+    def cfg_for(self, weights):
+        """Cấu hình cho 1 model: BASE_CONFIG + ghi đè img_size theo loại model (vd YOLO-CCA)."""
+        cfg = dict(self.base_cfg)
+        try:
+            from model_loader import detect_format
+            fmt = detect_format(weights)
+        except Exception:
+            fmt = None
+        size = IMG_SIZE_BY_FORMAT.get(fmt)
+        if size and size != cfg['img_size']:
+            print(f'>> {Path(weights).name}: định dạng {fmt} -> img_size {cfg["img_size"]} -> {size} '
+                  f'(xem IMG_SIZE_BY_FORMAT)')
+            cfg['img_size'] = size
+        return cfg
 
     def run_model(self):
         stem = Path(self.weights).stem

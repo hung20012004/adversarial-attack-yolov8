@@ -1,7 +1,7 @@
 # Quy trình chạy thực nghiệm tấn công DCT lên YOLO (ảnh sương mù)
 
 Một quy trình cho **mọi máy thuê**: thuê máy → cài → đặt cấu hình → chạy → đẩy kết quả lên Drive → trả máy.
-Làm lần lượt mục 1 → 10. Mỗi khối lệnh copy–paste nguyên khối vào terminal của máy thuê.
+Làm lần lượt mục 1 → 10. **Riêng YOLO CCA:** làm mục 1 → 5, rồi sang [mục 11](#11-yolo-cca-quy-trình-riêng-ảnh-640). Mỗi khối lệnh copy–paste nguyên khối vào terminal của máy thuê.
 
 > Đã chạy thật trên Vast.ai (RTX A4000 16 GB, ổ 50 GB, template PyTorch). Cài đặt mất khoảng 20–30 phút.
 
@@ -14,20 +14,20 @@ Làm lần lượt mục 1 → 10. Mỗi khối lệnh copy–paste nguyên kh�
 | Tham số | Giá trị |
 |---|---|
 | data | `data/tt100k_fog.yaml` (1048 ảnh sương mù TT100K) |
-| img_size / num_images | 2048 / 500 |
+| img_size / num_images | 2048 / 500 (riêng yoloCCA: **640** / 500) |
 | conf_thres / iou_thres | 0.001 / 0.65 |
 | iter_atk | **1000** (code trên GitHub mặc định 2000, mục 6 tự sửa) |
 | target_map_reduction | 1.0 |
-| alpha (sz) | **0.005** cho mọi cặp |
+| alpha (sz) | **0.005** cho mọi cặp (riêng yoloCCA: 9 cặp ở mục 11) |
 
-**Khối lượng:** 4 mô hình × 3 dải × 7 giá trị ε = **84 cấu hình**.
+**Khối lượng:** 3 mô hình × 3 dải × 7 giá trị ε = **63 cấu hình**, cộng yoloCCA 3 dải × 9 cặp = **27 cấu hình**.
 
 | Mô hình (`MODEL`) | File weights | Thư mục trên Drive | GPU tối thiểu |
 |---|---|---|---|
 | `yolov8` | `weights/yolov8_best.pt` | `adv_yolov8_fog/` | 16 GB |
 | `yolo26` | `weights/yolo26.pt` | `adv_yolo26_fog/` | **24 GB** (16 GB không đủ VRAM) |
 | `yolov5` | `weights/yolov5_best.pt` | `adv_yolov5_fog/` | 16 GB |
-| `yoloCCA` | `weights/yoloCCA.pt` | `adv_yoloCCA_fog/` | 16 GB |
+| `yoloCCA` | `weights/yoloCCA.pt` | `adv_yoloCCA_img640_fog/` | 8 GB, nên dùng 12 GB |
 
 - Dải (`FREQ`): `high`, `mid`, `low`.
 - ε (`EPS`): `0.001`, `0.003`, `0.005`, `0.008`, `0.01`, `0.015`, `0.02`.
@@ -44,7 +44,7 @@ Muốn có ước tính thời gian thật trước khi chia việc thì đo th�
 
   | Mô hình | VRAM dùng thật | GPU tối thiểu |
   |---|---|---|
-  | yoloCCA | 9.3 GB | 15–16 GB (12 GB thì sát giới hạn: phải dùng `--skip-preflight`, xem Phụ lục C) |
+  | yoloCCA (640) | khoảng 5–6 GB (ước tính, xem mục 11) | 8 GB, nên dùng **12 GB** |
   | yolov5 / yolov8 | 10.4 / 10.9 GB | 15–16 GB |
   | yolo26 | 13.1 GB | **20–24 GB** |
 
@@ -169,19 +169,21 @@ Nếu báo `address already in use` ở cổng 53682 thì chạy `pkill rclone` 
 
 ## 6. Đặt cấu hình cho máy này
 
+**MODEL là `yoloCCA` thì bỏ qua mục 6, 7, 8 và làm [mục 11](#11-yolo-cca-quy-trình-riêng-ảnh-640).**
+
 **Sửa 4 dòng đầu**, rồi chạy nguyên khối. Các giá trị được lưu vào `machine.env` để dùng lại ở các mục sau, kể cả khi mất kết nối.
 
 ```bash
 cd /workspace/adversarial-attack-yolov8
 cat > machine.env <<'EOF'
 export MAY=may5                    # tên máy, KHÔNG trùng máy khác
-export MODEL=yolov5                # yolov8 | yolo26 | yolov5 | yoloCCA
+export MODEL=yolov5                # yolov8 | yolo26 | yolov5   (yoloCCA: dùng mục 11)
 export FREQ=low                    # high | mid | low
 export EPS="0.001 0.003"           # các ε máy này chạy (alpha luôn 0.005)
 export REMOTE=foggy4               # tên rclone remote
 EOF
 cat >> machine.env <<'EOF'
-case $MODEL in yolov8) W=yolov8_best.pt;; yolo26) W=yolo26.pt;; yolov5) W=yolov5_best.pt;; yoloCCA) W=yoloCCA.pt;; esac
+case $MODEL in yolov8) W=yolov8_best.pt;; yolo26) W=yolo26.pt;; yolov5) W=yolov5_best.pt;; esac
 export WEIGHTS=weights/$W STEM=${W%.pt}
 export LIST=tt100k_fog_${STEM}_img2048_conf0.001_iou0.65_min0.0_n500.txt
 EOF
@@ -352,9 +354,10 @@ adv_<model>_fog/freq_<freq>/<YYYYMMDD>_<máy>_e<ε>_sz0.005_n500_iter1000/
 ```bash
 cd /workspace/adversarial-attack-yolov8 && source machine.env
 EXPORT_EPS="0.001 0.003"
-TAG=${MODEL}_fog_${FREQ}_iter1000_${MAY}
+DIR=$MODEL; [ "${IMG:-2048}" = 2048 ] || DIR=${MODEL}_img${IMG}      # yoloCCA -> yoloCCA_img640
+TAG=${DIR}_fog_${FREQ}_iter1000_${MAY}
 ENAME=$(python3 -c "import sys; e=sorted(map(float,sys.argv[1:])); print(f'e{e[0]:g}' if len(e)==1 else f'e{e[0]:g}-{e[-1]:g}')" $EXPORT_EPS)
-DST="$REMOTE:adv_${MODEL}_fog/freq_${FREQ}/$(date +%Y%m%d)_${MAY}_${ENAME}_sz0.005_n500_iter1000"
+DST="$REMOTE:adv_${DIR}_fog/freq_${FREQ}/$(date +%Y%m%d)_${MAY}_${ENAME}_sz${SZNAME:-0.005}_n500_iter1000"
 OUT="export/$(basename "$DST")"; echo "Đích: $DST"
 .venv/bin/python - "$RUN" "$TAG" "$OUT" $EXPORT_EPS <<'EOF'
 import sys, shutil, zipfile, hashlib, json
@@ -372,9 +375,10 @@ if missing:
 if OUT.exists():
     sys.exit(f'!! {OUT} đã tồn tại, xoá hoặc đổi tên trước')
 OUT.mkdir(parents=True)
-d.sort_values('epsilon').to_csv(OUT / f'{TAG}_overall_summary.csv', index=False)
+d.sort_values(['epsilon', 'alpha']).to_csv(OUT / f'{TAG}_overall_summary.csv', index=False)
 shutil.copy(RUN / 'run_config.json', OUT / f'{TAG}_run_config.json')
-lists = sorted(Path('data/filtered').glob(f'*_{model}_img*_n*.txt'))
+size = int(d.img_size.iloc[0])  # kích thước thật (run_config.json ghi 2048 cả khi yoloCCA chạy 640)
+lists = sorted(Path('data/filtered').glob(f'*_{model}_img{size}_*_n*.txt'))
 md5 = ''
 if lists:
     shutil.copy(lists[0], OUT / f'{TAG}_image_list.txt')
@@ -393,7 +397,7 @@ for _, r in d.iterrows():
 b = cfg['base_config']
 (OUT / f'{TAG}_README.txt').write_text(
     f"Tấn công DCT — model {cfg['models'][0]} — {TAG}\n"
-    f"data {b['data']} | img_size {b['img_size']} | num_images {b['num_images']} | conf {b['conf_thres']} | "
+    f"data {b['data']} | img_size {size} | num_images {b['num_images']} | conf {b['conf_thres']} | "
     f"iou {b['iou_thres']} | iter_atk {b['iter_atk']} | attack_freq {b['attack_freq']} | "
     f"target_map_reduction {b['target_map_reduction']}\n"
     f"Các cặp (epsilon, alpha): {[(float(e), float(a)) for e, a in zip(d.epsilon, d.alpha)]}\n"
@@ -407,6 +411,191 @@ else rclone copy "$OUT" "$DST" --transfers 4 --drive-chunk-size 64M -P && rclone
 
 Đúng khi dòng cuối có `0 differences found` và `N matching files`. Sau khi kiểm tra khớp, có thể xoá bản đóng gói để giải phóng ổ đĩa:
 `rm -rf "$OUT"`. Kết quả gốc vẫn còn trong `$RUN`.
+
+---
+
+## 11. YOLO CCA: quy trình riêng (ảnh 640)
+
+> **Kết quả CCA cũ (`img_size` 2048) không dùng được dưới tên CCA.** Code cũ không có lớp CCA, nên file weights chạy khi đó
+> gần như chắc chắn là YOLOv7 thường. Phải chạy lại từ đầu, vào thư mục mới.
+
+CCA khác ba mô hình kia ở ba điểm:
+
+| | yolov8 / yolo26 / yolov5 | yoloCCA |
+|---|---|---|
+| Kích thước ảnh | 2048 | **640**, `auto_attack.py` tự đổi (ở 2048 không GPU nào chạy được, xem bảng VRAM dưới) |
+| Danh sách ảnh | `..._img2048_...` | `..._img640_...`, phải lọc mới |
+| Các cặp (ε, alpha) | alpha = 0.005 | **9 cặp** như file tổng hợp |
+
+**VRAM cần cho 1 worker.** Attention của CCA tăng theo luỹ thừa 4 của cạnh ảnh, nên tăng kích thước ảnh rất tốn VRAM:
+
+| Kích thước ảnh | Bộ nhớ model cần (1 vòng tấn công) | GPU nên thuê |
+|---|---|---|
+| **640** | khoảng 4 GB | **12 GB** (tối thiểu 8 GB) |
+| 800 | khoảng 9 GB | 16 GB |
+| 1024 | khoảng 23 GB | 32 GB trở lên |
+| 2048 | khoảng 340 GB | không chạy được |
+
+Đây là số **ước tính**: đo forward + backward của model dựng từ `yolov7-cca.yaml` trên CPU ở cỡ 256–448 rồi suy ra. Chạy thật trên GPU
+tốn thêm khoảng 1–2 GB (CUDA, bộ nhớ đệm, LPIPS). Số chính xác do `check_cca.py` (mục 11a) và preflight in ra.
+
+Làm mục 1 → 5 như bình thường, rồi làm mục 11 **thay cho mục 6, 7, 8**. Thứ tự: kiểm tra weights → **chạy thử 1 cặp** → đạt thì mới chạy đủ 9 cặp.
+
+### 11a. Lấy code mới và kiểm tra weights
+
+Máy đã clone từ trước thì cập nhật code. Không làm khi máy đang có lần chạy dở:
+
+```bash
+cd /workspace/adversarial-attack-yolov8
+git stash && git pull       # cấu hình cũ trong auto_attack.py được cất đi, mục 11b sẽ đặt lại
+ls -d yolocca check_cca.py  # phải có cả hai
+```
+
+Kiểm tra file weights:
+
+```bash
+cd /workspace/adversarial-attack-yolov8 && source .venv/bin/activate
+python check_cca.py weights/yoloCCA.pt
+```
+
+Phải thấy `Định dạng nhận diện: yolocca`, `số khối CCA` lớn hơn 0 và `Gradient về ảnh: OK`.
+
+Nếu thấy `KHÔNG phải YOLO-CCA` thì tải lại file. Phải đổi tên file cũ trước, vì `setup_env.sh` bỏ qua file đã có:
+
+```bash
+mv weights/yoloCCA.pt weights/yoloCCA_cu_yolov7.bak
+SKIP_PREFLIGHT=1 bash setup_env.sh
+python check_cca.py weights/yoloCCA.pt
+```
+
+Vẫn không phải `yolocca` thì **dừng lại**: file trên Drive chưa được cập nhật, cần xin file train bằng `yolov7-cca.yaml`.
+
+### 11b. Đặt cấu hình chạy thử: 1 cặp
+
+Cặp thử là ε = 0.005, alpha = 0.005, dải high. Đây là cặp yếu nhất trong 9 cặp, nên cũng gần với thời gian chạy lâu nhất.
+Chạy đủ 500 ảnh để kết quả được giữ lại luôn khi chạy tiếp ở 11e.
+
+```bash
+cd /workspace/adversarial-attack-yolov8
+cat > machine.env <<'EOF'
+export MAY=may5                    # tên máy, KHÔNG trùng máy khác
+export REMOTE=foggy4               # tên rclone remote
+export MODEL=yoloCCA
+export FREQ=high
+export PAIRS="0.005:0.005"         # epsilon:alpha
+export IMG=640 SZNAME=0.005-0.02
+export WEIGHTS=weights/yoloCCA.pt STEM=yoloCCA
+export LIST=tt100k_fog_yoloCCA_img640_conf0.001_iou0.65_min0.0_n500.txt
+EOF
+cat > set_pairs.py <<'EOF'
+import os, re
+p = 'auto_attack.py'; s = open(p, encoding='utf-8').read()
+pairs = [tuple(map(float, x.split(':'))) for x in os.environ['PAIRS'].split()]
+s, a = re.subn(r"'attack_freq': '[a-z]+'", f"'attack_freq': '{os.environ['FREQ']}'", s, count=1)
+s, b = re.subn(r"'iter_atk': \d+", "'iter_atk': 1000", s, count=1)
+new = "PARAM_PAIRS = [  # (epsilon, alpha)\n" + "".join(f"    ({e:g}, {z:g}),\n" for e, z in pairs) + "]"
+s, c = re.subn(r"PARAM_PAIRS = \[.*?\n\]", new, s, count=1, flags=re.S)
+assert a == b == c == 1, (a, b, c)
+open(p, 'w', encoding='utf-8').write(s)
+print('OK:', os.environ['FREQ'], '|', len(pairs), 'cặp', pairs)
+EOF
+source machine.env && source .venv/bin/activate && python set_pairs.py
+mkdir -p data/filtered logs
+rclone copy "$REMOTE:adv_image_lists/$LIST" data/filtered/ 2>/dev/null; ls data/filtered/
+```
+
+Phải thấy `OK: high | 1 cặp`. Giữ nguyên `'img_size': 2048` trong `auto_attack.py`, code sẽ tự đổi sang 640 cho CCA.
+
+### 11c. Chạy thử
+
+```bash
+cd /workspace/adversarial-attack-yolov8 && source machine.env
+echo "export LOG=logs/${MAY}_${MODEL}_img${IMG}_$(date +%Y%m%d_%H%M%S).log" >> machine.env && source machine.env
+tmux new -d -s atk "cd $PWD && source .venv/bin/activate && python notify_run.py --name 'yoloCCA thu 1 cap ($MAY)' --stall-min 60 -- python auto_attack.py --models $WEIGHTS --workers 1 2>&1 | tee $LOG; exec bash"
+sleep 90; tr '\r' '\n' < $LOG | sed 's/\x1b\[[0-9;]*m//g' | grep -E '^>>|^!!|PREFLIGHT|Traceback' | tail -8
+echo "export RUN=$(ls -td experiments/*/ | head -1 | sed 's#/$##')" >> machine.env && source machine.env && echo $RUN
+```
+
+- **Phải có dòng** `định dạng yolocca -> img_size 2048 -> 640`. Không có thì dừng, vì đang chạy sai model hoặc code cũ.
+- Lần đầu thấy `>> Lọc 500 ảnh` là đúng. Lọc xong, máy đầu tiên đẩy danh sách lên Drive theo bước 7b.
+- Không dùng email thì bỏ phần `notify_run.py ... --` như ở mục 8b.
+
+### 11d. Kiểm tra kết quả thử
+
+Khi cặp thử đã xong:
+
+```bash
+cd /workspace/adversarial-attack-yolov8 && source machine.env && source .venv/bin/activate
+python - <<'EOF'
+import os, pandas as pd
+r = pd.read_csv(os.environ['RUN'] + '/overall_summary.csv').iloc[-1]
+for k in ('img_size', 'status', 'n_target', 'n_done', 'n_errors', 'avg_original_map', 'success_rate',
+          'avg_map_reduction', 'avg_iterations', 'avg_attack_time', 'avg_ssim', 'avg_lpips'):
+    print(f'{k:20}', r[k])
+bad = []
+if r['img_size'] != 640: bad.append('img_size khác 640: sai model hoặc code cũ')
+if r['status'] != 'done': bad.append('chưa chạy xong hoặc bị lỗi')
+if r['n_errors'] > 0: bad.append('có ảnh lỗi, xem run.log')
+if r['n_target'] < 500: bad.append('không đủ 500 ảnh có mAP gốc > 0 ở 640')
+print('CHƯA ĐẠT: ' + '; '.join(bad) if bad else 'ĐẠT: có thể chạy tiếp 11e')
+EOF
+```
+
+- **ĐẠT** chỉ có nghĩa là chạy đúng model, đúng kích thước và không lỗi. SR cao hay thấp đều là kết quả hợp lệ, không dùng để quyết định chạy lại.
+- `avg_original_map` là mAP trung bình trên ảnh chưa tấn công. Nếu rất thấp thì ở 640 CCA nhận diện kém sẵn; báo lại nhóm trước khi chạy tiếp.
+- Ước lượng thời gian: `avg_attack_time` × 500 / 3600 = số giờ của cặp này. Dải low có thể lâu hơn.
+
+### 11e. Chạy đủ 9 cặp × 3 dải
+
+Chỉ làm khi 11d báo `ĐẠT`. Dải high chạy tiếp vào thư mục của lần thử (cặp đã xong được bỏ qua), mid và low tạo thư mục mới:
+
+```bash
+cd /workspace/adversarial-attack-yolov8
+cat >> machine.env <<'EOF'
+export PAIRS="0.005:0.005 0.008:0.005 0.01:0.005 0.015:0.005 0.02:0.005 0.02:0.008 0.02:0.01 0.02:0.015 0.02:0.02"
+EOF
+cat > run_cca.sh <<'EOF'
+cd /workspace/adversarial-attack-yolov8 && source machine.env && source .venv/bin/activate
+for F in high mid low; do
+  export FREQ=$F
+  python set_pairs.py || exit 1
+  EXTRA=""; [ $F = high ] && EXTRA="--resume $RUN --skip-preflight"
+  python notify_run.py --name "yoloCCA $F ($MAY)" --stall-min 60 -- \
+      python auto_attack.py --models $WEIGHTS --workers 1 $EXTRA
+done 2>&1 | tee -a $LOG
+EOF
+tmux kill-session -t atk 2>/dev/null
+tmux new -d -s atk "bash run_cca.sh; exec bash"
+```
+
+Xem tiến độ bằng lệnh `watch` ở mục 9. Email được gửi sau mỗi dải.
+
+**Bị dừng giữa chừng:** không chạy lại `run_cca.sh`, vì mid và low sẽ chạy lại từ đầu. Tìm thư mục của từng dải:
+
+```bash
+for F in high mid low; do echo "$F: $(ls -td $(grep -l "\"attack_freq\": \"$F\"" experiments/*/run_config.json | xargs -n1 dirname) | head -1)"; done
+```
+
+Rồi chạy tiếp dải bị dừng, sửa `FREQ` và `RUN` cho đúng dải đó:
+
+```bash
+cd /workspace/adversarial-attack-yolov8
+cat >> machine.env <<'EOF'
+export FREQ=mid
+export RUN=experiments/<thư_mục_của_dải_đó>
+EOF
+source machine.env && source .venv/bin/activate && python set_pairs.py
+tmux kill-session -t atk 2>/dev/null
+tmux new -d -s atk "cd $PWD && source .venv/bin/activate && python notify_run.py --name 'yoloCCA $FREQ ($MAY) resume' --stall-min 60 -- python auto_attack.py --models $WEIGHTS --workers 1 --resume $RUN --skip-preflight 2>&1 | tee -a $LOG; exec bash"
+```
+
+### 11f. Đẩy kết quả và so sánh
+
+- Đẩy từng dải theo mục 10: đặt `FREQ` và `RUN` trong `machine.env` cho đúng dải, dùng `EXPORT_EPS="0.005 0.008 0.01 0.015 0.02"`.
+  Kết quả vào thư mục riêng `adv_yoloCCA_img640_fog/`, không lẫn với bản 2048 cũ.
+- **Không so trực tiếp** CCA ở 640 với ba mô hình kia ở 2048: ở 640 biển báo nhỏ hơn nhiều nên dễ bị xoá hơn.
+  Muốn so sánh công bằng thì phải chạy thêm ba mô hình kia ở 640.
+- `run_config.json` vẫn ghi `img_size` 2048 (cấu hình chung). Kích thước thật nằm ở cột `img_size` của `overall_summary.csv`.
 
 ---
 
@@ -430,7 +619,7 @@ Cập nhật khi giao việc. Mỗi ô ghi tên máy và trạng thái.
 | yolov8 low | | | | | | | |
 | yolo26 high / mid / low | | | | | | | |
 | yolov5 high / mid / low | | | | | | | |
-| yoloCCA high / mid / low | | | | | | | |
+| yoloCCA (640) | theo dải, 9 cặp: xem mục 11 | | | | | | |
 
 ## Phụ lục B. Ước tính thời gian (1 cấu hình = 500 ảnh, 1 worker, RTX A4000)
 
@@ -443,7 +632,7 @@ Cập nhật khi giao việc. Mỗi ô ghi tên máy và trạng thái.
 
 - **Dải mid:** chậm hơn high khoảng 10%.
 - **Dải low:** chậm hơn high khoảng 2–3 lần (tối đa khoảng 60 giờ/cấu hình).
-- **Tốc độ theo mô hình** (giây/vòng): yoloCCA 0.37, yolov8 0.43, yolov5 0.56. Trần thời gian là 500 ảnh × 1000 vòng × giây/vòng.
+- **Tốc độ theo mô hình** (giây/vòng): yolov8 0.43, yolov5 0.56. yoloCCA ở 640 chưa đo (số 0.37 trước đây là của bản chạy 2048 cũ). Trần thời gian là 500 ảnh × 1000 vòng × giây/vòng.
 - **GPU nhanh hơn** (ví dụ RTX 4090) thì thời gian giảm tương ứng.
 
 **Gợi ý chia việc:** mỗi máy nhận 1–2 cấu hình nặng (ε nhỏ, dải low/mid) cộng thêm vài cấu hình nhẹ (ε lớn).
@@ -476,19 +665,19 @@ Cập nhật khi giao việc. Mỗi ô ghi tên máy và trạng thái.
 ## Phụ lục E. Đo thử cặp nặng để ước tính
 
 `bench_heavy.py` đo các cặp nặng nhất (mặc định ε = 0.001 và 0.003) cho từng mô hình × dải, trên **K ảnh rải đều**
-trong danh sách 500 ảnh. Nó gọi `test.py` với **đúng tham số** như lần chạy thật, rồi suy ra số giờ cho 500 ảnh.
+trong danh sách 500 ảnh. **Không dùng cho yoloCCA** (chọn `--models yolov8 yolo26 yolov5`), vì script đo ở 2048; CCA thì dùng lần chạy thử ở mục 11. Nó gọi `test.py` với **đúng tham số** như lần chạy thật, rồi suy ra số giờ cho 500 ảnh.
 Đối chiếu với kết quả thật: dữ liệu yolov8 high ε=0.005 cho ước tính 11.6 giờ, chạy thật là 11.3 giờ.
 
 Làm sau mục 4. Mục 5 là tuỳ chọn, chỉ cần nếu muốn đẩy danh sách ảnh lên Drive. **Không chạy cùng lúc với lần chạy thật** trên cùng GPU.
 
 ```bash
 cd /workspace/adversarial-attack-yolov8 && source .venv/bin/activate
-python bench_heavy.py --dry-run          # xem danh sách việc sẽ đo
-tmux new -d -s bench "cd $PWD && source .venv/bin/activate && python bench_heavy.py --k 6 2>&1 | tee logs_bench.txt; exec bash"
+python bench_heavy.py --models yolov8 yolo26 yolov5 --dry-run          # xem danh sách việc sẽ đo
+tmux new -d -s bench "cd $PWD && source .venv/bin/activate && python bench_heavy.py --models yolov8 yolo26 yolov5 --k 6 2>&1 | tee logs_bench.txt; exec bash"
 ```
 
-- Mặc định đo 4 mô hình × 3 dải × 2 ε = 24 lần × 6 ảnh, theo thứ tự **low → mid → high**.
-  Mỗi ảnh tối đa 1000 vòng, nên trên RTX 4090 toàn bộ mất khoảng **5–8 giờ**.
+- Lệnh trên đo 3 mô hình × 3 dải × 2 ε = 18 lần × 6 ảnh, theo thứ tự **low → mid → high**.
+  Mỗi ảnh tối đa 1000 vòng, nên trên RTX 4090 toàn bộ mất khoảng **4–6 giờ**.
 - Muốn nhanh hơn: `--k 4`, hoặc giới hạn `--models yolo26 yolov5`, `--freqs low`.
 - yolo26 tự bị bỏ qua nếu GPU < 20 GB.
 - Bị ngắt thì chạy lại đúng lệnh cũ: phần đã đo xong được bỏ qua.

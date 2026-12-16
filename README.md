@@ -25,7 +25,7 @@ Script làm lần lượt (chạy lại nhiều lần vẫn an toàn, bước n�
 | 3 | Cài PyTorch đúng bản CUDA, kiểm tra chạy được kernel thật trên GPU |
 | 4 | Cài `requirements.txt`; nếu opencv lỗi `libGL.so.1` (hay gặp trên server) thì tự chuyển sang `opencv-python-headless` |
 | 5 | Tải sẵn trọng số AlexNet cho LPIPS (lúc chạy không cần internet) |
-| 6 | Clone code yolov5 + yolov7 (ghim commit) vào `third_party/` — cần để load `yolov5_best.pt`, `yoloCCA.pt` |
+| 6 | Clone code yolov5 + yolov7 (ghim commit) vào `third_party/` — cần để load `yolov5_best.pt` (`yoloCCA.pt` dùng code có sẵn trong `yolocca/`) |
 | 6b | Tải **tất cả** model trong [thư mục Drive](https://drive.google.com/drive/folders/1kx-Uk4pi5vJPJFssoh5nIDTigEoADlEe) vào `weights/`, rồi thử load từng model |
 | 7 | (nếu `DOWNLOAD_DATA=1`) tải ảnh sương mù + dataset gốc, ghép ảnh sương mù với nhãn gốc (`prepare_fog.py`) → `data/fog/` + `data/tt100k_fog.yaml`; tạo `data/tt100k.yaml` (ảnh gốc) |
 | 8 | Chạy `preflight.py` cho từng model |
@@ -114,7 +114,7 @@ runner báo số ảnh lọc được và chạy với đúng số ảnh đó.
 | `yolov8_best.pt` | YOLOv8 (ultralytics) | dùng trực tiếp |
 | `yolo26.pt` | YOLO26 (ultralytics) | head end-to-end tính trên feature đã `detach()` nên **không có gradient về ảnh** → tự chuyển sang nhánh one2many + NMS (giống YOLOv8) |
 | `yolov5_best.pt` | **YOLOv5x** (depth 1.33, width 1.25), repo `ultralytics/yolov5` commit `eed9bc19` (đúng commit lúc train, đã ghim trong `setup_env.sh`), fine-tune từ `yolov5x.pt` | code ở `third_party/yolov5`; điểm = objectness × class (đúng như NMS gốc của YOLOv5) |
-| `yoloCCA.pt` | **YOLOv7**, cấu hình `yolov7-zpd.yaml`, repo `WongKinYiu/yolov7`. Chỉ dùng module gốc YOLOv7 (Conv, Concat, MP, SPPCSPC, 3×RepConv, `IDetect`) — không có module "CCA" riêng | code ở `third_party/yolov7`; `IDetect` gán in-place lên output sigmoid nên điểm được tính lại từ logits; tham số được tắt `requires_grad` để `fuse()` chạy được |
+| `yoloCCA.pt` | **YOLO-CCA**: YOLOv7 + CCA, train bằng `yolov7-cca.yaml` (4 khối ELAN ở head → `CCA`: ngữ cảnh cục bộ + toàn cục + TransformerBlock) | code nhóm ở `yolocca/`, tự nhận diện khi checkpoint có lớp `CCA`; `IDetect` gán in-place lên output sigmoid nên điểm được tính lại từ logits; attention trên toàn bộ feature map nên `auto_attack.py` tự dùng `img_size` 640 (`IMG_SIZE_BY_FORMAT`). Kiểm tra: `python check_cca.py weights/yoloCCA.pt` |
 
 Cả 4 model đều 45 lớp TT100K, cùng thứ tự `names` như yaml trên. Thông tin "nguồn" ở trên đọc từ chính checkpoint
 (cấu hình yaml, thông tin git lưu lúc train).
@@ -229,7 +229,9 @@ experiments/<run>/
 | `filter_images.py` | lọc ảnh mAP gốc > 0 |
 | `prepare_fog.py` | ghép ảnh sương mù với nhãn của bộ gốc → `data/fog/` + `data/tt100k_fog.yaml` |
 | `dct_attack.py` | thuật toán tấn công DCT |
-| `model_loader.py` | load YOLOv8 / YOLO26 / YOLOv5 / YOLOv7 về cùng giao diện |
+| `model_loader.py` | load YOLOv8 / YOLO26 / YOLOv5 / YOLOv7 / YOLO-CCA về cùng giao diện |
+| `yolocca/` | code model YOLO-CCA của nhóm (`models/`, `utils/`, `cfg/yolov7-cca.yaml`) |
+| `check_cca.py` | kiểm tra nạp + gradient + VRAM của YOLO-CCA |
 | `attack_stats.py` | tính SSIM/LPIPS, ghi CSV thống kê |
 | `notify_run.py` | chạy 1 lệnh và gửi email khi lệnh xong / lỗi / bị kill / treo |
 

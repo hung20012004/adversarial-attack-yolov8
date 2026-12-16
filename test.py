@@ -106,7 +106,13 @@ def test(data, weights=None, batch_size=32, imgsz=640, conf_thres=0.001, iou_thr
     save_dir = Path(opt.project) / opt.name
     save_dir.mkdir(parents=True, exist_ok=True)
     
-    model = load_model(weights, device)  # hỗ trợ YOLOv8/YOLO26/YOLOv5/YOLOv7
+    model = load_model(weights, device)  # hỗ trợ YOLOv8/YOLO26/YOLOv5/YOLOv7/YOLO-CCA
+    if getattr(model, 'weights_format', '') == 'yolocca':
+        from model_loader import CCA_MAX_IMG_SIZE
+        print(f"{colorstr('YOLO-CCA:')} model có module CCA (attention trên toàn bộ feature map)")
+        if imgsz > CCA_MAX_IMG_SIZE:
+            print(f"{colorstr('YOLO-CCA:')} CẢNH BÁO img_size={imgsz} > {CCA_MAX_IMG_SIZE}: attention ở P3 cần "
+                  f"~{(imgsz // 8) ** 4 * 16 / 2**30:.0f} GB/lớp -> gần như chắc chắn OOM, nên dùng --img-size 640")
     
     half = device.type != 'cpu' and half_precision and not opt.attack
     if half:

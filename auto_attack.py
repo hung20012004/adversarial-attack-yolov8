@@ -46,7 +46,7 @@ MODELS = [
 # YOLO-CCA: TransformerBlock tính attention trên toàn bộ pixel feature map -> VRAM ~ (H*W)^2,
 # img_size 2048 cần ~68 GB cho 1 lớp attention ở P3 -> bắt buộc dùng ảnh nhỏ.
 IMG_SIZE_BY_FORMAT = {
-    'yolocca': 640,
+    'yolocca': 2048,
 }
 
 BASE_CONFIG = {

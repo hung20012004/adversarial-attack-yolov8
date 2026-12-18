@@ -419,11 +419,16 @@ else rclone copy "$OUT" "$DST" --transfers 4 --drive-chunk-size 64M -P && rclone
 > **Kết quả CCA cũ (`img_size` 2048) không dùng được dưới tên CCA.** Code cũ không có lớp CCA, nên file weights chạy khi đó
 > gần như chắc chắn là YOLOv7 thường. Phải chạy lại từ đầu, vào thư mục mới.
 
+> **Code gốc (bản cập nhật 17/12) để CCA chạy ở 2048** (`IMG_SIZE_BY_FORMAT = {'yolocca': 2048}` trong `auto_attack.py`),
+> trong khi chú thích ngay trên dòng đó vẫn ghi "bắt buộc dùng ảnh nhỏ". Ở 2048, CCA cần khoảng 340 GB VRAM nên sẽ báo
+> `out of memory`. Hướng dẫn này vẫn chạy ở 640: `set_pairs.py` (mục 11b) sửa con số đó theo biến `IMG` trong `machine.env`.
+> Chỉ đổi `IMG=2048` khi nhóm xác nhận có lý do và có máy đủ VRAM.
+
 CCA khác ba mô hình kia ở ba điểm:
 
 | | yolov8 / yolo26 / yolov5 | yoloCCA |
 |---|---|---|
-| Kích thước ảnh | 2048 | **640**, `auto_attack.py` tự đổi (ở 2048 không GPU nào chạy được, xem bảng VRAM dưới) |
+| Kích thước ảnh | 2048 | **640**, `set_pairs.py` ở mục 11b tự đặt theo biến `IMG` (ở 2048 không GPU nào chạy được, xem bảng VRAM dưới) |
 | Danh sách ảnh | `..._img2048_...` | `..._img640_...`, phải lọc mới |
 | Các cặp (ε, alpha) | alpha = 0.005 | **9 cặp** như file tổng hợp |
 
@@ -495,16 +500,19 @@ s, a = re.subn(r"'attack_freq': '[a-z]+'", f"'attack_freq': '{os.environ['FREQ']
 s, b = re.subn(r"'iter_atk': \d+", "'iter_atk': 1000", s, count=1)
 new = "PARAM_PAIRS = [  # (epsilon, alpha)\n" + "".join(f"    ({e:g}, {z:g}),\n" for e, z in pairs) + "]"
 s, c = re.subn(r"PARAM_PAIRS = \[.*?\n\]", new, s, count=1, flags=re.S)
-assert a == b == c == 1, (a, b, c)
+s, d = re.subn(r"'yolocca': \d+", f"'yolocca': {int(os.environ['IMG'])}", s, count=1)
+assert a == b == c == d == 1, (a, b, c, d)
 open(p, 'w', encoding='utf-8').write(s)
-print('OK:', os.environ['FREQ'], '|', len(pairs), 'cặp', pairs)
+print('OK:', os.environ['FREQ'], '|', len(pairs), 'cặp', pairs, '| CCA img', os.environ['IMG'])
 EOF
 source machine.env && source .venv/bin/activate && python set_pairs.py
 mkdir -p data/filtered logs
 rclone copy "$REMOTE:adv_image_lists/$LIST" data/filtered/ 2>/dev/null; ls data/filtered/
 ```
 
-Phải thấy `OK: high | 1 cặp`. Giữ nguyên `'img_size': 2048` trong `auto_attack.py`, code sẽ tự đổi sang 640 cho CCA.
+Phải thấy `OK: high | 1 cặp ... | CCA img 640`. Giữ nguyên `'img_size': 2048` (cấu hình chung) trong `auto_attack.py`:
+script chỉ đổi riêng dòng `'yolocca': ...` thành 640, rồi code tự đổi kích thước khi gặp model CCA.
+Kiểm tra: `grep -n "'yolocca'" auto_attack.py` phải ra `'yolocca': 640,`.
 
 ### 11c. Chạy thử
 

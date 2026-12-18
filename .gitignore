@@ -209,3 +209,7 @@ third_party/
 weights/
 experiments/
 .venv/
+
+# notify_run.py
+notify.env
+logs/

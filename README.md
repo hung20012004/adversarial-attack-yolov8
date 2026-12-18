@@ -169,6 +169,15 @@ Cấu hình lỗi (vd OOM khi chạy song song) được chạy lại 1 lần, t
 Ảnh mAP gốc = 0 bị loại vì attacker coi chúng là "thành công" ngay vòng đầu → làm sai success rate.
 Chạy riêng: `python filter_images.py --weights weights/yolov8_best.pt --num 500`.
 
+**Báo email khi chạy xong / bị dừng (`notify_run.py`)**: bọc lệnh bất kỳ, gửi email khi lệnh kết thúc
+(xong, lỗi, OOM, bị kill, Ctrl+C), kèm N dòng log cuối, file log và `overall_summary.csv`; có `--stall-min` để báo khi treo.
+
+```bash
+cp notify.env.example notify.env && chmod 600 notify.env   # điền SMTP (Gmail: dùng App password)
+python notify_run.py --test                                 # gửi thử
+tmux new -s atk 'python notify_run.py --stall-min 60 -- python auto_attack.py --workers 2'
+```
+
 **Chạy 1 thực nghiệm (`test.py`)**:
 
 ```bash
@@ -224,6 +233,7 @@ experiments/<run>/
 | `yolocca/` | code model YOLO-CCA của nhóm (`models/`, `utils/`, `cfg/yolov7-cca.yaml`) |
 | `check_cca.py` | kiểm tra nạp + gradient + VRAM của YOLO-CCA |
 | `attack_stats.py` | tính SSIM/LPIPS, ghi CSV thống kê |
+| `notify_run.py` | chạy 1 lệnh và gửi email khi lệnh xong / lỗi / bị kill / treo |
 
 ## 8. Lỗi thường gặp
 
